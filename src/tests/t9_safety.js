@@ -148,5 +148,28 @@ let fails = 0;
   t.ok(pad === '3W' && await p.inputValue('#aim-club') === '3W', '232 yards out from the fairway: both suggest the 3-wood, not the driver', [pad, await p.inputValue('#aim-club')]);
   await p.click('#tabs button[data-view=aim]').catch(() => {});
   await t.end(); fails += t.fails;
+
+  // ---------- 9. hole numbers on a scorecard that skipped its first hole
+  t = await start({ geo: null }); p = t.page;
+  await t.open(); await noHint(p); await p.evaluate(() => {
+    const d = JSON.parse(localStorage.getItem('strokeLedger.v1')), hole = (cid, n) => ({ cid, n, par: 4, yards: 380, shots: [], done: true, card: { s: 5, p: 2, t: 0, pen: '' } });
+    d.rounds.late = { id: 'late', src: 'grint', date: '2026-09-01', createdAt: 1, updatedAt: 1, notes: '', segs: [{ courseId: 'tg-links-casa-de-campo', name: 'Links', tee: 'White' }], holes: [2, 3, 4].map(n => hole('tg-links-casa-de-campo', n)) };
+    d.rounds.nines = { id: 'nines', src: 'grint', date: '2026-09-02', createdAt: 2, updatedAt: 2, notes: '', segs: [{ courseId: 'sdcc-caobas', name: 'SDCC Caobas', tee: 'White' }, { courseId: 'sdcc-pinos', name: 'SDCC Pinos', tee: 'White' }], holes: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => hole('sdcc-caobas', n)).concat([1, 2].map(n => hole('sdcc-pinos', n))) };
+    localStorage.setItem('strokeLedger.v1', JSON.stringify(d));
+  });
+  await p.reload(); await p.waitForSelector('.rcard');
+  const nums = async txt => { await p.locator('.rcard', { hasText: txt }).first().click(); const v = await p.$$eval('#view tbody tr td:first-child', q => q.map(x => x.textContent.trim())); await p.click('button[data-act=closeRound]'); return v.join(','); };
+  const late = await nums('Links'), nines = await nums('Pinos');
+  t.ok(late === '2,3,4', 'a round that started on the 2nd hole lists holes 2, 3 and 4', late);
+  t.ok(nines === '1,2,3,4,5,6,7,8,9,10,11', 'with two nines the second still runs from 10', nines);
+  // the same cards on the Stats screen: 14 par 4s, a 5 with 2 putts on each
+  await p.click('#tabs button[data-view=stats]');
+  const split = (await t.text('#cardSplit')).replace(/\s+/g, ' ');
+  t.ok(/To the green \+18\.0 .*like a typical 10 handicap/.test(split) && /Putting 36\.0 putts per 18: more than a typical 20 handicap/.test(split), 'scorecards are split into reaching the green and putting, each next to a typical handicap', split);
+  const row = await p.$$eval('table tbody tr', q => q.map(r => [...r.children].map(c => c.textContent.trim())).filter(r => r[0] === 'To the green' || r[0] === 'Putts'));
+  t.ok(JSON.stringify(row) === JSON.stringify([['To the green', '18.0', '8.1', '13.5', '18.0', '22.5', '25.8'], ['Putts', '36.0', '29.9', '30.3', '31.2', '32.1', '33.4']]), 'and the typical-round table shows both', row);
+  const wide = await p.$$eval('.tw, table', q => q.filter(x => x.scrollWidth > x.parentElement.clientWidth + 1 && /typical/i.test((x.closest('section') || x).textContent.slice(0, 40))).length);
+  t.ok(wide === 0, 'the typical-round table fits a phone without sideways scrolling', wide);
+  await t.end(); fails += t.fails;
   process.exitCode = fails ? 1 : 0;
 })().catch(e => { console.error(e); process.exit(1); });

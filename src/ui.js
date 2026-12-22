@@ -464,6 +464,8 @@ function vBest() {
 const TEE_TXT = ['–','Left','Right','Fairway','Short','Missed','Long','Far left','Far right'];
 const PEN_TXT = { O:'OB', W:'Water', D:'Drop', S:'Greenside bunker', F:'Fairway bunker' };
 const penText = pen => { const s = String(pen || ''), n = (s.match(/P/g) || []).length; return [n ? `${n} penalty stroke${n > 1 ? 's' : ''}` : ''].concat(s.replace(/P/g, '').split('').map(p => PEN_TXT[p] || '')).filter(Boolean).join(', ') || '–'; };
+/** The number printed on the card: the course's own hole number, also when a round skipped its first holes. With two nines the second runs from 10. */
+const holeNo = (r, i) => (r.segs || []).length === 1 && r.holes[i].n ? r.holes[i].n : i + 1;
 function vCardRound(r) {
   const a = E.analyzeRound(r, base(), opts());
   let out = `<div class="rhead"><button class="btn ghost sm" data-act="closeRound">‹ Rounds</button>
@@ -471,10 +473,10 @@ function vCardRound(r) {
     <div class="rsum"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)} thru ${a.done}` : ''}</span>${sgChip(a.all.n ? a.all.sg : null)}</div></div>`;
   out += `<section class="card">${tbl(['Hole','Par','Yards','Score','Putts','Tee shot','Trouble','SG'], r.holes.map((h, i) => {
     const x = a.holes[i], c = h.card || {};
-    return [i + 1, h.par, h.yards || '–', `<b class="num">${x.score == null ? '–' : x.score}</b>`, c.p == null ? '–' : c.p,
+    return [holeNo(r, i), h.par, h.yards || '–', `<b class="num">${x.score == null ? '–' : x.score}</b>`, c.p == null ? '–' : c.p,
       h.par === 3 ? (c.t === 3 ? 'Green' : TEE_TXT[c.t] || '–') : (TEE_TXT[c.t] || '–'), penText(c.pen), x.sgTot == null ? '–' : sgChip(x.sgTot)];
   }))}
-    <p class="sub">${r.src === 'card' ? 'Imported from a scorecard' : 'Imported from TheGrint'}. It has no shot distances, so it counts toward total strokes gained, greens, fairways, putts, penalties and hole history, but not the split by part of the game. SG is the ${esc(E.BASES[base()])} benchmark's expected score from the tee minus your score.</p></section>`;
+    <p class="sub">${r.src === 'card' ? 'Imported from a scorecard' : 'Imported from TheGrint'}. It has no shot distances, so it counts toward total strokes gained, greens, fairways, putts, penalties and hole history, but not the strokes gained split by part of the game. SG is the ${esc(E.BASES[base()])} benchmark's expected score from the tee minus your score.</p></section>`;
   out += `<section class="card"><div class="btnrow">${S.ui.confirm === 'delRound' ? `<span>Delete this round for good?</span><button class="btn sm danger ghost" data-act="delRound">Delete</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn sm ghost danger" data-act="ask" data-v="delRound">Delete round</button>`}</div></section>`;
   return out;
 }
@@ -723,6 +725,25 @@ function divBarsSvg(items) {
   });
   return s + `</svg>`;
 }
+/** Strokes to reach the green beyond regulation, per 18, in a typical round of each handicap: what is left of the score once the putts are taken out. */
+const typReach = b => { const t = E.TYPICAL[b]; return t.score - 72 - (t.putts - 36); };
+/** Which handicap a number is typical of, read between the published ones. */
+function likeHcp(v, of) {
+  const hs = [0, 5, 10, 15, 20], y = HK.map(of);
+  if (v < y[0] - 0.05) return 'better than a typical scratch golfer';
+  if (v > y[4] + 0.05) return 'more than a typical 20 handicap';
+  let i = 0; while (i < 3 && v > y[i + 1]) i++;
+  const h = Math.round(hs[i] + 5 * Math.min(1, Math.max(0, (v - y[i]) / (y[i + 1] - y[i]))));
+  return h ? `like a typical ${h} handicap` : 'like a typical scratch golfer';
+}
+/** Scorecards give no shot distances, but score and putts still split a round in two: getting to the green, and putting. */
+function cardSplit(G) {
+  if (G.puttN < 9) return '';
+  const r = G.reach / G.puttN * 18, p = G.putts / G.puttN * 18;
+  return `<div class="reflist" id="cardSplit"><div class="refrow"><b>To the green</b><span>${r < 0 ? '−' : '+'}${num(Math.abs(r), 1)}</span><p>strokes per 18 beyond regulation before the first putt, penalties included: ${likeHcp(r, typReach)}.</p></div>
+    <div class="refrow"><b>Putting</b><span>${num(p, 1)}</span><p>putts per 18: ${likeHcp(p, b => E.TYPICAL[b].putts)}. Putts also count what the approach or chip before them left.</p></div></div>
+    <p class="sub">From score and putts on ${G.puttN} holes. Regulation is par minus 2 strokes to reach the green.</p>`;
+}
 function vStats() {
   let rs = statRounds();
   const played = rs.filter(hasPlay), onlyEx = played.length && played.every(r => r.example);
@@ -738,7 +759,7 @@ function vStats() {
   h += `<section class="card"><h2 class="h2">Strokes gained per 18 holes</h2><p class="sub">Against the ${esc(bn)} benchmark, over ${G.n} round${G.n > 1 ? 's' : ''} and ${G.holes} holes${nCard ? `. ${nCard} of the rounds ${anySc ? 'are imported scorecards' : 'came from TheGrint'}` : ''}.</p>
     <div class="kv"><div><b>${G.all.n ? fmt(G.all.sg / G.all.n * 18) : '–'}</b><span>Total strokes gained per 18</span></div><div><b>${fmt((G.score - G.par) * k, 1)}</b><span>To par per 18</span></div><div><b>${pc(G.gir, G.girN)}</b><span>Greens in regulation</span></div><div><b>${pc(G.fir, G.firN)}</b><span>Fairways</span></div>
     <div><b>${G.puttN ? num(G.putts / G.puttN * 18, 1) : '–'}</b><span>Putts per 18</span></div><div><b>${num(G.pens * k, 1)}</b><span>Penalty strokes per 18</span></div></div></section>`;
-  h += `<section class="card"><h2 class="h2">By part of the game</h2>${G.shot ? `<p class="sub">From the ${G.shotRounds} round${G.shotRounds > 1 ? 's' : ''} logged shot by shot (${G.shot} hole${G.shot > 1 ? 's' : ''}). Bars to the right are strokes gained, bars to the left are strokes lost.</p>${sgBars(G.sg, ks, 'per 18 holes')}` : `<p class="empty">Log a round shot by shot to see where the strokes go. ${CARD ? 'Imported scorecards' : 'Rounds imported from TheGrint'} carry a total only, because they have no shot distances.</p>`}</section>`;
+  h += `<section class="card"><h2 class="h2">By part of the game</h2>${G.shot ? `<p class="sub">From the ${G.shotRounds} round${G.shotRounds > 1 ? 's' : ''} logged shot by shot (${G.shot} hole${G.shot > 1 ? 's' : ''}). Bars to the right are strokes gained, bars to the left are strokes lost.</p>${sgBars(G.sg, ks, 'per 18 holes')}` : ''}${cardSplit(G)}${G.shot ? '' : `<p class="${G.puttN < 9 ? 'empty' : 'sub'}">Log a round shot by shot to ${G.puttN < 9 ? 'see where the strokes go' : 'split the strokes before the green into tee shots, approaches and short game'}. ${CARD ? 'Imported scorecards' : 'Rounds imported from TheGrint'} have no shot distances.</p>`}</section>`;
   const all = [];
   bk.ott.forEach(r => all.push({ t:`Tee shots with ${clubName(r.club) || 'no club recorded'}`, r }));
   bk.app.forEach(r => all.push({ t:`Approach from ${r.label} yds`, r }));
@@ -766,9 +787,12 @@ function vStats() {
       ['Score, par 72', num(72 + (G.score - G.par) * k, 1)].concat(HK.map(b => ty[b].score.toFixed(1))),
       ['Greens in reg.', pc(G.gir, G.girN)].concat(HK.map(b => ty[b].gir + '%')),
       ['Fairways', pc(G.fir, G.firN)].concat(HK.map(b => ty[b].fir + '%')),
-      ['Putts per 18', G.puttN ? num(G.putts / G.puttN * 18, 1) : '–'].concat(HK.map(b => ty[b].putts.toFixed(1))),
+      ['To the green', G.puttN ? num(G.reach / G.puttN * 18, 1) : '–'].concat(HK.map(b => num(typReach(b), 1))),
+      ['Putts', G.puttN ? num(G.putts / G.puttN * 18, 1) : '–'].concat(HK.map(b => ty[b].putts.toFixed(1))),
+      ['Three-putts', num(G.t5[2] * k, 1)].concat(HK.map(b => ty[b].tp.toFixed(1))),
       ['Up-and-down', pc(G.ud, G.udN)].concat(HK.map(b => ty[b].ud + '%')),
-      ['Penalties per 18', num(G.pens * k, 1)].concat(HK.map(b => ty[b].pens.toFixed(1)))])}<p class="src">Columns are a scratch golfer and 5, 10, 15 and 20 handicaps. Typical figures: Shot Scope data published by Golf Monthly and MyGolfSpy, 2025 and 2026. Up-and-down uses shot-logged rounds.</p></section></div>`;
+      ['Doubles or worse', num(G.t5[1] * k, 1)].concat(HK.map(b => ty[b].dbl.toFixed(1))),
+      ['Penalties', num(G.pens * k, 1)].concat(HK.map(b => ty[b].pens.toFixed(1)))])}<p class="src">Columns are a scratch golfer and 5, 10, 15 and 20 handicaps. Typical figures: Shot Scope data published by Golf Monthly and MyGolfSpy, 2024 to 2026; penalties are a rough guide. Everything is per 18 holes. To the green: strokes used beyond regulation before the first putt. Up-and-down uses shot-logged rounds.</p></section></div>`;
   return h;
 }
 
@@ -1147,7 +1171,7 @@ function vGuide() {
     ['Tiger 5 scoring-club distance', 'Setup', 'Which bogeys count as a mistake with a scoring club in hand.'],
     ['Bag distances and ± pattern', 'Setup', 'The club the shot pad suggests (carry) and the Aim tools (carry, total and ±). Strokes gained and the stats do not use them. Saved on this device until you change them.'],
     ['What counts as a putt', 'Shot pad', 'Only a stroke played from the green. A stroke with the putter from the fringe or anywhere else off the green is logged from Fairway or Rough: it counts as around the green, not in your putts.'],
-    [CARD ? 'Imported scorecards' : 'TheGrint rounds', 'Setup', 'Totals, greens, fairways, putts, penalties and hole history. They carry no split by part of the game, because they have no shot distances.']
+    [CARD ? 'Imported scorecards' : 'TheGrint rounds', 'Setup', 'Totals, greens, fairways, putts, penalties, hole history, and a split into reaching the green and putting. They have no shot distances, so no finer split.']
   ];
   h += `<section class="card"><h2 class="h2">What each input changes</h2><div class="reflist">${ref.map(r => `<div class="refrow"><b>${r[0]}</b><span>${r[1]}</span><p>${r[2]}</p></div>`).join('')}</div></section>`;
   if (S.sync.state === 'local') h += `<section class="card"><h2 class="h2">Where your data lives</h2><p class="sub">Everything you enter stays on this device, inside this app. Nothing is sent anywhere and nothing syncs between devices. In Setup, save a backup file now and then: it is the only copy outside this device. Load it on another device to add your rounds to what is there. Rounds shows a reminder whenever something has changed since the last backup file.</p></section>`;

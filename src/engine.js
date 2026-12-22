@@ -49,15 +49,16 @@ const SGE = (() => {
   // Make percentage by putt length band. Amateur rows: Shot Scope. Tour row: approximate, from the Tour putt table.
   const BANDS = [[0,3],[3,6],[6,9],[9,12],[12,18],[18,24],[24,30],[30,999]];
   const MAKE = { tour:[99,84,56,38,24,14,9,4], scratch:[98,76,49,34,19,12,7,4], h5:[96,67,44,34,19,13,7,3], h10:[96,65,39,26,18,10,7,3], h15:[93,59,36,22,16,9,7,2], h20:[90,55,33,18,14,7,5,2] };
-  // Typical round by handicap: Shot Scope data as published by Golf Monthly and MyGolfSpy in 2025 and 2026. Score is for a par 72
-  // (four par 3s, ten par 4s, four par 5s) from Shot Scope's average score by par. Fairways and putts for 5 and 15, and penalties
-  // for 5 and 20, are interpolated between the published handicaps.
+  // Typical round by handicap: Shot Scope data as published by Golf Monthly and MyGolfSpy from 2024 to 2026. Score is for a par 72
+  // (four par 3s, ten par 4s, four par 5s) from Shot Scope's average score by par. tp = three-putts and dbl = double bogeys or worse,
+  // per 18 holes. Fairways for 5 and 15 are interpolated between the published handicaps. Penalties are a rough guide: no published
+  // average could be confirmed (Shot Scope's nearest figure is balls lost per round: 0.9 for a 5, 2.8 for a 15 handicap).
   const TYPICAL = {
-    scratch:{ score:74.0, gir:59, fir:50, putts:29.9, ud:54, pens:0.6 },
-    h5:{ score:79.8, gir:41, fir:49, putts:30.5, ud:47, pens:1.1 },
-    h10:{ score:85.2, gir:32, fir:48, putts:31.2, ud:39, pens:1.6 },
-    h15:{ score:90.6, gir:21, fir:47, putts:32.3, ud:34, pens:2.5 },
-    h20:{ score:95.2, gir:14, fir:45, putts:33.4, ud:31, pens:3.3 }
+    scratch:{ score:74.0, gir:59, fir:50, putts:29.9, ud:54, pens:0.6, tp:0.5, dbl:0.3 },
+    h5:{ score:79.8, gir:41, fir:49, putts:30.3, ud:47, pens:1.1, tp:1.1, dbl:1.4 },
+    h10:{ score:85.2, gir:32, fir:48, putts:31.2, ud:39, pens:1.6, tp:1.3, dbl:2.9 },
+    h15:{ score:90.6, gir:21, fir:47, putts:32.1, ud:34, pens:2.5, tp:1.9, dbl:4.7 },
+    h20:{ score:95.2, gir:14, fir:45, putts:33.4, ud:31, pens:3.3, tp:2.2, dbl:6.7 }
   };
 
   function interp(xs, ys, x) {
@@ -155,14 +156,14 @@ const SGE = (() => {
   function analyzeRound(r, base, o) {
     const z = () => ({ ott:0, app:0, arg:0, putt:0, tot:0 });
     // sg: shot-logged holes only (has the split). all: every hole with a total, scorecard holes included.
-    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, gir:0, girN:0, fir:0, firN:0,
+    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0, gir:0, girN:0, fir:0, firN:0,
       ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[] };
     (r.holes || []).forEach((h, hi) => {
       const a = analyzeHole(h, base, o); A.holes.push(a);
       for (const k in a.sg) A.live[k] += a.sg[k];
       if (!a.done) return;
       A.done++; A.score += a.score; A.par += h.par; A.pens += a.pens;
-      if (a.putts != null) { A.putts += a.putts; A.puttN++; }
+      if (a.putts != null) { A.putts += a.putts; A.puttN++; A.reach += a.score - a.putts - (h.par - 2); }          // reach: strokes to get on the green beyond regulation
       if (a.gir != null) { A.girN++; if (a.gir) A.gir++; }
       if (a.fir != null) { A.firN++; if (a.fir) A.fir++; }
       if (a.ud != null) { A.udN++; if (a.ud) A.ud++; }
@@ -182,13 +183,13 @@ const SGE = (() => {
   }
 
   function aggregate(rounds, base, o) {
-    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0,
+    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0,
       gir:0, girN:0, fir:0, firN:0, ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[], rounds:[] };
     rounds.forEach(r => {
       const a = analyzeRound(r, base, o);
       if (!a.done) return;
       G.n++; G.holes += a.done; G.shot += a.shot; if (a.shot) G.shotRounds++;
-      G.score += a.score; G.par += a.par; G.pens += a.pens; G.putts += a.putts; G.puttN += a.puttN;
+      G.score += a.score; G.par += a.par; G.pens += a.pens; G.putts += a.putts; G.puttN += a.puttN; G.reach += a.reach;
       G.gir += a.gir; G.girN += a.girN; G.fir += a.fir; G.firN += a.firN; G.ud += a.ud; G.udN += a.udN;
       G.all.sg += a.all.sg; G.all.n += a.all.n;
       for (const k in a.sg) G.sg[k] += a.sg[k];

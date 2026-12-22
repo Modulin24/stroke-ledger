@@ -149,7 +149,7 @@ let fails = 0;
     const at = (from, fwd, side) => SLMap.r6(SLMap.dest(SLMap.dest(from, b, fwd), b + 90, side));
     let i = 0;
     const add = shots => { const id = 'gps' + i; d.rounds[id] = { id, date: '2026-10-' + String(10 + i).padStart(2, '0'), createdAt: 1 + i, updatedAt: 1, notes: '', segs: [{ courseId: 'sdcc-caobas', name: 'SDCC Caobas', tee: 'White' }], holes: [{ cid: 'sdcc-caobas', n: 1, par: 4, yards: 391, shots, done: true }] }; i++; };
-    [[260, 10], [270, -6], [280, 12], [275, 0], [265, 8], [150, 0]].forEach(([f, s]) => add([{ lie: 'tee', d: d0, c: 'D' }, { lie: 'fwy', d: 100, c: '', g: at(tee, f, s) }]));
+    [[260, 10], [269.8, -6], [280, 12], [275, 0], [265, 8], [150, 0]].forEach(([f, s]) => add([{ lie: 'tee', d: d0, c: 'D' }, { lie: 'fwy', d: 100, c: '', g: at(tee, f, s) }]));
     add([{ lie: 'tee', d: d0 + 25, c: 'D' }, { lie: 'fwy', d: 100, c: '', g: at(tee, 300, 40) }]);          // tee pin 25 yds off today's yardage: left out
     const st = SLMap.r6(SLMap.dest(cen, b + 180, 150)), fin = (dy, dx) => SLMap.r6(SLMap.dest(SLMap.dest(cen, b, dy), b + 90, dx));
     [[5, -3], [-4, 2], [8, 6], [-6, -4], [2, 0]].forEach(([dy, dx]) => add([{ lie: 'tee', d: d0, c: 'D', p: 1 }, { lie: 'fwy', d: 150, c: '7i', g: st }, { lie: 'grn', d: 10, c: 'P', g: fin(dy, dx) }]));

@@ -21,7 +21,7 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   await p.click('button[data-act=aimToggle]');
   let from = await p.evaluate(async () => (await SLMap._map().getSource('sl-aim').getData()).features[0].geometry.coordinates[0]);
   t.ok(Math.abs(from[1] - h.tg[0]) < 1e-6 && Math.abs(from[0] - h.tg[1]) < 1e-6, 'the aim line starts at the moved tee');
-  const m2 = await calc(geo[0].t, geo[0].g, 10, -5);
+  const m2 = await calc(geo[0].t, geo[0].g, 30, -8);
   await p.click('button[data-act=mapView][data-v=hole]');
   await t.dragMarker('.mk-tee', m2.to);
   h = await hole(t, 0);
@@ -40,7 +40,8 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   const m3 = await calc(geo[0].t, geo[0].g, 0, 0);
   await t.dragMarker('.mk-tee', m3.to);
   h = await hole(t, 0);
-  t.ok(Math.abs(h.tg[0] - geo[0].t[0]) < 4e-5 && /\n(21[6-9]|22[0-2]) yd shot/.test(await t.text('.shots')) && h.shots[0].d === 391, 'the T can be corrected after the shot; the drive distance follows, the saved yardage does not change', await t.text('.shots'));
+  const fixed = Math.round(await p.evaluate(([a, b]) => SLMap.dist(a, b), [h.tg, ball])), shown = +(/\n(\d+) yd shot/.exec(await t.text('.shots')) || [])[1];
+  t.ok(Math.abs(h.tg[0] - geo[0].t[0]) < 4e-5 && Math.abs(shown - fixed) <= 1 && shown >= 236 && shown <= 242 && h.shots[0].d === 391, 'the T can be corrected after the shot; the drive distance follows, the saved yardage does not change', await t.text('.shots'));
   // ---- par 3: Caobas 2
   await p.click('button[data-act=hole][data-i="1"]'); await p.waitForTimeout(300);
   t.ok(await p.inputValue('#pad-d0') === '188', 'par 3 starts on the card yardage');

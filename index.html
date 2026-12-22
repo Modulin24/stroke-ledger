@@ -312,7 +312,8 @@ svg .ink{fill:var(--ink)} svg .halo{paint-order:stroke;stroke:var(--surface);str
 .mk-plan{pointer-events:none}
 .maphint{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .maphint span{flex:1 1 220px}
-.note.bknag{box-shadow:inset 3px 0 0 var(--flag)}.bknag .btnrow{flex:0 0 auto}.bknag #nagMsg:empty{display:none}
+.note.bknag{box-shadow:inset 3px 0 0 var(--flag)}.bknag .btnrow{flex:0 0 auto}.bknag .sub:empty{display:none}
+#bkChoice{display:flex;flex-direction:column;gap:8px}
 .note.okn{box-shadow:inset 3px 0 0 var(--gain)}
 .markrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .markrow .btn.flag{flex:1 1 auto;padding:13px 14px;font-size:16px}
@@ -684,14 +685,18 @@ const SLMap = (() => {
   const okPoly = g => Array.isArray(g) && g.length >= 3 && g.every(ok);
 
   /* ---------- geometry ---------- */
+  // The earth is not a ball: a degree north-south and a degree east-west have their own radius at each latitude (WGS 84, the GPS's own model).
+  // Treating it as a ball read up to 2 yards long on a 500-yard hole that runs north-south.
+  const radii = lat => { const s = Math.sin(lat * rad), w = 1 - 0.00669437999014 * s * s; return [6335439.327 / (w * Math.sqrt(w)), 6378137 / Math.sqrt(w) * Math.cos(lat * rad)]; };
   function dist(a, b) {
+    if (Math.abs(a[0] - b[0]) < 0.2 && Math.abs(a[1] - b[1]) < 0.2) { const [m, p] = radii((a[0] + b[0]) / 2); return Math.hypot((b[0] - a[0]) * rad * m, (b[1] - a[1]) * rad * p) * YD; }
     const dLat = (b[0] - a[0]) * rad, dLng = (b[1] - a[1]) * rad;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(h))) * YD;
   }
   // A flat frame around an origin: x east, y north, in yards. Accurate to a few centimetres over a golf hole.
-  const toXY = (o, p) => [(p[1] - o[1]) * rad * R * Math.cos(o[0] * rad) * YD, (p[0] - o[0]) * rad * R * YD];
-  const toLL = (o, v) => [o[0] + v[1] / YD / R / rad, o[1] + v[0] / YD / (R * Math.cos(o[0] * rad)) / rad];
+  const toXY = (o, p) => { const [m, q] = radii(o[0]); return [(p[1] - o[1]) * rad * q * YD, (p[0] - o[0]) * rad * m * YD]; };
+  const toLL = (o, v) => { const [m, q] = radii(o[0]); return [o[0] + v[1] / YD / m / rad, o[1] + v[0] / YD / q / rad]; };
   const bearing = (a, b) => { const v = toXY(a, b); return (Math.atan2(v[0], v[1]) / rad + 360) % 360; };   // degrees clockwise from north
   const dest = (a, brg, yd) => toLL(a, [Math.sin(brg * rad) * yd, Math.cos(brg * rad) * yd]);
   function centroid(poly) {
@@ -786,11 +791,11 @@ const SLMap = (() => {
   /** A position taken now, for marking a spot. Resolves with null when the phone cannot give one in time. */
   function locate(ms) {
     return new Promise(res => {
-      if (gps.fix && Date.now() - gps.fix.t < 5000) return res(gps.fix);
+      if (gps.fix && Date.now() - gps.fix.t < 1500) return res(gps.fix);          // anything older is where you were: five seconds is eight yards at a walk
       if (!navigator.geolocation) return res(null);
       let done = false; const fin = v => { if (!done) { done = true; res(v); } };
       navigator.geolocation.getCurrentPosition(p => { gps.fix = { ll: r6([p.coords.latitude, p.coords.longitude]), acc: p.coords.accuracy, t: Date.now() }; gps.err = ''; tell(); fin(gps.fix); },
-        e => { gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); fin(null); }, { enableHighAccuracy: true, maximumAge: 3000, timeout: ms });
+        e => { gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); fin(null); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: ms });
       setTimeout(() => fin(gps.fix && Date.now() - gps.fix.t < 15000 ? gps.fix : null), ms + 600);
     });
   }
@@ -1061,31 +1066,71 @@ const S = {
     ap:{ dist:150, lie:'fwy', club:'', gw:25, gd:30, px:12, py:15, left:'rgh', right:'rgh', short:'fwy', long:'rgh' },
     calc:{ l0:'fwy', d0:150, l1:'grn', d1:25, holed:false, pen:0 }, expLie:'fwy', backup:'', aim:null, mapEd:null }
 };
+// Saved data and backup files are tidied before use: numbers are made numbers, so nothing typed into a file can end up in the page as code.
+const nz = (v, d = 0) => { const n = +v; return v == null || v === '' || !isFinite(n) ? d : n; };
+const objs = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object');
 function normSettings(s) {
-  const d = defSettings(); s = Object.assign(d, s || {});
-  if (!Array.isArray(s.bag) || !s.bag.length) s.bag = d.bag;
+  const d = defSettings(), b = objs(s && s.bag); s = Object.assign({}, d, s || {});
+  s.bag = b.length ? b.map(c => Object.assign({}, c, { id:String(c.id || uid()), name:String(c.name || 'Club'), carry:nz(c.carry), total:nz(c.total), lat:nz(c.lat), depth:nz(c.depth) })) : d.bag;
   if (!E.BASES[s.baseline]) s.baseline = 'h10';
   s.argYards = +s.argYards || 50; s.wedgeYards = +s.wedgeYards || 150;
   return s;
 }
 function normCourses(c) {
   c = c && Array.isArray(c.list) ? c : { list:[], updatedAt:0 };
-  c.list.forEach(k => { k.tees = k.tees || []; k.holes = k.holes || []; k.holes.forEach(h => { h.plan = Object.assign({ club:'', aim:'', avoid:'', notes:'' }, h.plan || {}); }); });
+  c.list = objs(c.list);
+  c.list.forEach(k => {
+    k.id = String(k.id || 'c' + uid()); k.name = String(k.name || 'Course');
+    k.holes = objs(k.holes); k.holes.forEach(h => { h.par = nz(h.par, 4) || 4; h.hcp = nz(h.hcp) || null; h.plan = Object.assign({ club:'', aim:'', avoid:'', notes:'' }, h.plan || {}); });
+    k.tees = objs(k.tees); k.tees.forEach(t => { t.name = String(t.name == null ? '' : t.name); t.yards = (Array.isArray(t.yards) ? t.yards : []).map(y => nz(y)); });
+  });
   return c;
 }
+function normRounds(rs) {
+  const out = {};
+  Object.keys(rs && typeof rs === 'object' ? rs : {}).forEach(id => { const r = rs[id]; if (r && typeof r === 'object') { r.id = id; out[id] = normRound(r); } });
+  return out;
+}
+const LS_BAD = 'strokeLedger.unreadable';
+let lastText = null;            // the saved copy, as this window last read or wrote it
+let notSaved = false;           // true while the device refuses to keep the data
+/** Put a saved copy of the data into the app. A damaged copy throws before anything in the app has changed. */
+function takeState(j) {
+  const s = normSettings(j.settings), c = normCourses(j.courses), r = normRounds(j.rounds);
+  S.settings = s; S.courses = c; S.rounds = r; S.dirty = Object.assign({ s:false, c:false, r:{} }, j.dirty || {}); S.tomb = j.tomb || {};
+}
 function loadLocal() {
-  let j = null, seeded = false;
-  try { j = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { /* storage unavailable: run from memory */ }
-  if (!j) { try { const el = document.getElementById('seed'); if (el) { j = JSON.parse(el.textContent); seeded = !!j; } } catch (e) { j = null; } }   // first run of the PC app
-  try {
-    if (j) { S.settings = normSettings(j.settings); S.courses = normCourses(j.courses); S.rounds = j.rounds || {}; Object.values(S.rounds).forEach(normRound); S.dirty = Object.assign({ s:false, c:false, r:{} }, j.dirty || {}); S.tomb = j.tomb || {}; }
-  } catch (e) { /* unreadable data: start empty */ }
+  let raw = null, ok = false, seeded = false;
+  try { raw = localStorage.getItem(LS); } catch (e) { /* storage unavailable: run from memory */ }
+  if (raw && raw !== 'null') {
+    try { takeState(JSON.parse(raw)); ok = true; lastText = raw; }
+    catch (e) { try { localStorage.setItem(LS_BAD, raw); } catch (e2) { /* no room for a copy */ } }          // never overwrite data that could not be read: keep it aside
+  }
+  if (!ok) { try { const el = document.getElementById('seed'); if (el) { takeState(JSON.parse(el.textContent)); seeded = true; } } catch (e) { /* no starter data: start empty */ } }
   if (seeded) saveLocal();
   mergeGeo();
 }
 function saveLocal() {
   if (practice) return;
-  try { localStorage.setItem(LS, JSON.stringify({ settings:S.settings, courses:S.courses, rounds:S.rounds, dirty:S.dirty, tomb:S.tomb })); } catch (e) { /* ignore */ }
+  try { const t = JSON.stringify({ settings:S.settings, courses:S.courses, rounds:S.rounds, dirty:S.dirty, tomb:S.tomb }); localStorage.setItem(LS, t); lastText = t; notSaved = false; } catch (e) { notSaved = true; }
+}
+/** Another window of the app on this device saved something: take its copy, so that two open windows never overwrite each other. */
+function takeOther(txt) {
+  if (!txt || txt === lastText) return false;
+  let j = null; try { j = JSON.parse(txt); } catch (e) { return false; }
+  if (!j || typeof j !== 'object') return false;
+  if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds }); lastText = txt; return false; }
+  try { takeState(j); } catch (e) { return false; }
+  lastText = txt;
+  if (S.ui.roundId && !S.rounds[S.ui.roundId]) S.ui.roundId = null;
+  return true;
+}
+/** Back in the app after a while: another window may have saved something, and it may be another day. */
+function wake() {
+  if (document.hidden) return;
+  let txt = null; try { txt = localStorage.getItem(LS); } catch (e) { /* no storage */ }
+  const other = takeOther(txt), newDay = S.ui.view === 'rounds' && !curRound() && !!S.ui.nr.auto && S.ui.nr.auto !== today();
+  if (other || newDay) render();
 }
 
 /* ---------- account sync (db capability), with this device as the working copy ---------- */
@@ -1227,6 +1272,8 @@ function sgBars(sg, scale, unit) {
 }
 
 /* ---------- Rounds ---------- */
+/** The date a new round starts with: today, moving on with the day if the app stays open overnight, unless the golfer typed another date. */
+function roundDate(nr) { const t = today(); if (!nr.date || (nr.auto && nr.date === nr.auto && nr.auto !== t)) { nr.date = t; nr.auto = t; } return nr.date; }
 function vRounds() { const r = S.ui.roundId && S.rounds[S.ui.roundId]; return r ? (isCardRound(r) ? vCardRound(r) : vRound(r)) : vRoundList(); }
 function vRoundList() {
   const cs = S.courses.list, rs = allRounds().reverse(), nr = S.ui.nr;
@@ -1237,7 +1284,7 @@ function vRoundList() {
   if (!cs.length) {
     h += `<section class="card"><h2 class="h2">New round</h2><p class="empty">${S.sync.state === 'loading' || S.sync.state === 'starting' ? 'Loading your courses.' : 'Add a course first. Each course needs a par and a yardage for every hole.'}</p><div class="btnrow"><button class="btn" data-act="go" data-view="courses">Go to Courses</button></div></section>`;
   } else {
-    if (!nr.date) nr.date = today();
+    roundDate(nr);
     if (!courseById(nr.c1)) nr.c1 = cs[0].id;
     const c1 = courseById(nr.c1); if (!c1.tees.some(t => t.name === nr.t1)) nr.t1 = c1.defaultTee || (c1.tees[0] || {}).name || '';
     const c2 = courseById(nr.c2); if (!c2) nr.c2 = ''; else if (!c2.tees.some(t => t.name === nr.t2)) nr.t2 = c2.defaultTee || (c2.tees[0] || {}).name || '';
@@ -1263,18 +1310,27 @@ function vRoundList() {
 const startPos = h => (h.next && h.next.d > 0) ? h.next : { lie:'tee', d:+h.yards || 0 };
 const posText = (lie, d) => `${E.LIES[lie]} ${dist(d)} ${lie === 'grn' ? 'ft' : 'yd'}`;
 const FROM = { tee:'the tee', fwy:'the fairway', rgh:'the rough', snd:'the sand', rec:'a recovery spot', grn:'the green' };
-function normRound(r) {            // older saves kept the ball's current spot as an unfinished last shot
-  (r.holes || []).forEach(h => { h.shots = h.shots || []; if (!h.done && h.shots.length && !h.next) { const s = h.shots.pop(); h.next = backTo(s); } });
+function normRound(r) {
+  const lie = l => Object.prototype.hasOwnProperty.call(E.LIES, l) ? l : 'fwy';
+  r.date = /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : ''; r.holes = objs(r.holes); r.segs = objs(r.segs);
+  r.holes.forEach(h => {
+    h.n = nz(h.n, 1); h.par = nz(h.par, 4) || 4; h.yards = nz(h.yards); h.shots = objs(h.shots);
+    h.shots.forEach(s => { s.lie = lie(s.lie); s.d = s.u ? null : nz(s.d); if (s.p) s.p = nz(s.p); if (s.m) s.m = String(s.m); });
+    if (h.next) { if (typeof h.next === 'object') { h.next.lie = lie(h.next.lie); h.next.d = nz(h.next.d); } else delete h.next; }
+    if (h.card) h.card = { s:nz(h.card.s), p: h.card.p == null || h.card.p === '' ? null : nz(h.card.p), t:nz(h.card.t), pen:String(h.card.pen || '') };
+    if (!h.done && h.shots.length && !h.next) { const s = h.shots.pop(); h.next = backTo(s); }          // older saves kept the ball's current spot as an unfinished last shot
+  });
   return r;
 }
 /** The club the shot pad starts on. On the green, the putter. From the tee, the hole plan's club, else the longest club on a par 4 or 5.
     Inside the around-the-green distance, the club used most often from there before. Otherwise the club whose carry is nearest the distance. */
+const offDeck = bag => { const b = bag.filter(k => k.id !== 'D' && !/driver/i.test(k.name)); return b.length ? b : bag; };          // the clubs for a shot that is not from a tee
 function suggestClub(h, st, d0) {
   const put = putterId();
   if (st.lie === 'grn') return put;
   if (st.lie === 'rec') return '';                       // a recovery shot is anyone's guess
   const full = S.settings.bag.filter(k => +k.carry > 0 && k.id !== put); if (!full.length) return '';
-  const x = holeDef(h), plan = (x && x.plan) || {}, first = !h.shots.length, reach = k => +k.total || +k.carry;
+  const x = holeDef(h), plan = (x && x.plan) || {}, first = st.lie === 'tee', reach = k => +k.total || +k.carry;
   if (first && plan.club && full.some(k => k.id === plan.club)) return plan.club;
   if (first && h.par >= 4) return full.slice().sort((p, q) => reach(q) - reach(p))[0].id;
   const d = first && pf(d0) > 0 ? pf(d0) : +st.d; if (!(d > 0)) return '';
@@ -1285,8 +1341,7 @@ function suggestClub(h, st, d0) {
     const top = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
     return top || full.slice().sort((p, q) => +p.carry - +q.carry)[0].id;
   }
-  const pool = first ? full : full.filter(k => k.id !== 'D' && !/driver/i.test(k.name));
-  return (pool.length ? pool : full).slice().sort((p, q) => Math.abs(+p.carry - d) - Math.abs(+q.carry - d))[0].id;
+  return (first ? full : offDeck(full)).slice().sort((p, q) => Math.abs(+p.carry - d) - Math.abs(+q.carry - d))[0].id;
 }
 function padFor(r, hi) {
   const h = r.holes[hi], n = h.shots.length, key = `${r.id}:${hi}:${n}`;
@@ -1308,6 +1363,20 @@ function mkShot(h, p) {
   if (p.p) s.p = p.p;
   if (st.lie !== 'grn') { const a = aimNow(h); if (a) s.a = a; }
   return s;
+}
+/** A hole with no yardage on the card: the tee shot cannot be scored until the golfer says how long it plays. The number typed is
+    kept for this hole, and fills the blank on the course's scorecard so it is there next time. True when it is still missing. */
+function needsYards(h, p) {
+  if (h.shots.length || +h.yards > 0) return false;
+  const y = Math.round(pf(p.d0));
+  if (!(y > 0)) { p.err = 'Enter how many yards the hole plays, in the Hole plays box above. The tee shot cannot be scored without it.'; render(); return true; }
+  h.yt = 1; typedYards(h, y);
+  return false;
+}
+function typedYards(h, y) {
+  const was = +h.yards || 0, r = curRound(), c = courseById(h.cid), sg = r && (r.segs || []).find(s => s.courseId === h.cid), t = c && sg && c.tees.find(k => k.name === sg.tee);
+  h.yards = y;
+  if (t && (+t.yards[h.n - 1] || 0) === was) { t.yards[h.n - 1] = y; touchCourses(); }
 }
 /** Take the last shot off a hole. Putts logged by "2 putts" or "3 putts" with no length come off together with the putt that
     started them, so the ball goes back to a spot whose distance is known. */
@@ -1865,7 +1934,7 @@ function vAim() {
   }
   const a = S.ui.ap, d = +a.dist || 0;
   const bag = S.settings.bag.filter(c => +c.carry > 0);
-  const auto = bag.slice().sort((x, y) => Math.abs(x.carry - d) - Math.abs(y.carry - d))[0];
+  const auto = (a.lie === 'tee' ? bag : offDeck(bag)).slice().sort((x, y) => Math.abs(x.carry - d) - Math.abs(y.carry - d))[0];
   const c = club(a.club) || auto, mult = a.lie === 'rgh' ? 1.25 : a.lie === 'snd' ? 1.4 : 1;
   const scale = c && c.carry ? Math.max(0.6, d / c.carry) : 1;
   const p = { gw:Math.max(8, +a.gw || 0), gd:Math.max(8, +a.gd || 0), px:+a.px || 0, py:+a.py || 0, left:a.left, right:a.right, short:a.short, long:a.long,
@@ -2107,7 +2176,7 @@ function vGuide() {
     [CARD ? 'Imported scorecards' : 'TheGrint rounds', 'Setup', 'Totals, greens, fairways, putts, penalties and hole history. They carry no split by part of the game, because they have no shot distances.']
   ];
   h += `<section class="card"><h2 class="h2">What each input changes</h2><div class="reflist">${ref.map(r => `<div class="refrow"><b>${r[0]}</b><span>${r[1]}</span><p>${r[2]}</p></div>`).join('')}</div></section>`;
-  if (S.sync.state === 'local') h += `<section class="card"><h2 class="h2">Where your data lives</h2><p class="sub">Everything you enter stays on this device, inside this app. Nothing is sent anywhere and nothing syncs between devices. In Setup, save a backup file now and then: it is the only copy outside this device, and loading it on another device is how you move your rounds. Rounds shows a reminder whenever something has changed since the last backup file.</p></section>`;
+  if (S.sync.state === 'local') h += `<section class="card"><h2 class="h2">Where your data lives</h2><p class="sub">Everything you enter stays on this device, inside this app. Nothing is sent anywhere and nothing syncs between devices. In Setup, save a backup file now and then: it is the only copy outside this device. Load it on another device to add your rounds to what is there. Rounds shows a reminder whenever something has changed since the last backup file.</p></section>`;
   return h;
 }
 
@@ -2127,11 +2196,57 @@ function vSetup() {
     <section class="card"><h2 class="h2">Rules</h2><div class="frow"><label class="f">Around the green starts inside, yds<input id="set-arg" type="text" inputmode="numeric" data-ch="setNum" data-k="argYards" value="${esc(st.argYards)}"></label>
     <label class="f">Tiger 5 scoring-club distance, yds<input id="set-wedge" type="text" inputmode="numeric" data-ch="setNum" data-k="wedgeYards" value="${esc(st.wedgeYards)}"></label></div>
     <p class="sub">Shots from the tee on par 4s and 5s count as off the tee. Shots inside the first distance that are not on the green count as around the green. Everything else off the green, par-3 tee shots included, is approach.</p></section>
-    <section class="card"><h2 class="h2">Backup</h2><p class="sub">Copy everything as text and keep it somewhere safe. To restore, paste a backup into the box and replace your data.</p>${backupFacts()}
-    <textarea id="backup" data-in="backup" placeholder="Paste a backup here to restore it">${esc(S.ui.backup)}</textarea>
-    <div class="btnrow"><button class="btn sm" data-act="copyBackup">Copy my data</button>${S.ui.confirm === 'restore' ? `<span>Replace all courses, rounds and settings with this backup?</span><button class="btn sm ghost danger" data-act="restore">Replace</button><button class="btn sm ghost" data-act="cancel">Keep mine</button>` : `<button class="btn sm ghost" data-act="ask" data-v="restore">Restore from pasted text</button>`}<span class="sub" id="backupMsg"></span></div>
+    <section class="card" id="bkCard"><h2 class="h2">Backup</h2><p class="sub">Save a backup file and keep it somewhere safe. Load one to bring rounds over from another device: they are added to what is here. You can also copy everything as text, and paste a backup into the box.</p>${backupFacts()}
+    <textarea id="backup" data-in="backup" placeholder="Paste a backup here to load it">${esc(S.ui.backup)}</textarea>
+    ${S.ui.confirm === 'restore' ? restoreChoice() : ''}
+    <div class="btnrow"><button class="btn sm" data-act="copyBackup">Copy my data</button>${S.ui.confirm === 'restore' ? '' : `<button class="btn sm ghost" data-act="ask" data-v="restore">Load the pasted text</button>`}<span class="sub" id="backupMsg"></span></div>
     ${S.sync.state === 'local' && !(window.claude && typeof window.claude.use === 'function') ? `<div class="btnrow"><button class="btn sm ghost" data-act="saveBackupFile">Save a backup file</button><label class="f inline">Load a backup file<input type="file" id="bk-file" accept=".json,.txt,application/json,text/plain" data-ch="backupFile"></label></div>` : ''}</section>`;
   return h;
+}
+
+/* ---------- loading a backup: add it to what is on this device, or put it in its place ---------- */
+/** Read a backup. Throws when it is not one, before anything on the device has been touched. */
+function readBackup(txt) {
+  const j = JSON.parse(txt); if (!j || j.app !== 'stroke-ledger') throw new Error('x');
+  return { settings:normSettings(j.settings), courses:normCourses(j.courses), rounds:normRounds(j.rounds) };
+}
+const roundSig = r => JSON.stringify(canonV([r.date, r.segs, r.holes, r.notes || '']));
+const planEmpty = p => !p || !(p.club || p.aim || p.avoid || p.notes || p.ag);
+/** What loading a backup would do here, worked out before it is done. */
+function backupPlan(b) {
+  const o = { file:Object.values(b.rounds).filter(r => !r.example && hasPlay(r)), here:Object.values(S.rounds).filter(r => !r.example && hasPlay(r)), add:[], newer:[], keep:0, same:0,
+    courses:b.courses.list.filter(c => !courseById(c.id)), bag:(bagIsStandard() || !!S.settings.bagEstimated) && !bagIsStandard(b.settings.bag) && !b.settings.bagEstimated };
+  o.file.forEach(r => { const m = S.rounds[r.id]; if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0)) o.newer.push(r); else o.keep++; });
+  return o;
+}
+function restoreChoice() {
+  let b = null; try { b = readBackup(S.ui.backup); } catch (e) { return `<div class="note"><p class="err" role="alert">That is not a Stroke Ledger backup. Nothing was changed.</p><div class="btnrow"><button class="btn sm ghost" data-act="cancel">OK</button></div></div>`; }
+  const o = backupPlan(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, ds = o.file.map(r => r.date).filter(Boolean).sort();
+  const adds = [o.add.length && n(o.add.length, 'round'), o.courses.length && n(o.courses.length, 'course')].filter(Boolean);
+  const will = [adds.length && `add ${adds.join(' and ')}`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
+  return `<div class="note bknag" id="bkChoice"><p>The backup holds <b>${n(o.file.length, 'round')}</b>${ds.length ? ` (${dateLabel(ds[0])} to ${dateLabel(ds[ds.length - 1])})` : ''} and ${n(b.courses.list.length, 'course')}. This device has ${n(o.here.length, 'round')}.</p>
+    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : 'change nothing: everything in it is already here'}. Nothing on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.</p>
+    <p><b>Replace everything</b> puts the backup in place of the courses, rounds, bag and settings on this device.</p>
+    <div class="btnrow"><button class="btn sm" data-act="mergeBackup">Add to what is here</button><button class="btn sm ghost danger" data-act="restore">Replace everything</button><button class="btn sm ghost" data-act="cancel">Cancel</button></div></div>`;
+}
+/** Add a backup to this device. Rounds that are missing here come in; a round in both keeps the version changed last; plans, pins and the bag on this device stay. */
+function mergeBackup(b) {
+  const o = backupPlan(b), rs = o.add.concat(o.newer); let ch = false;
+  rs.forEach(r => { S.rounds[r.id] = r; if (!practice) { delete S.tomb[r.id]; S.dirty.r[r.id] = true; } });
+  b.courses.list.forEach(c => {
+    const m = courseById(c.id); if (!m) { S.courses.list.push(c); ch = true; return; }
+    c.tees.forEach(t => { if (!m.tees.some(k => k.name === t.name)) { m.tees.push(t); ch = true; } });
+    m.holes.forEach((x, i) => {
+      const y = c.holes[i]; if (!y) return;
+      if (!(x.geo && (x.geo.t || (x.geo.g || []).length)) && y.geo) { x.geo = y.geo; ch = true; }
+      if (planEmpty(x.plan) && !planEmpty(y.plan)) { x.plan = y.plan; ch = true; }
+    });
+  });
+  mergeGeo();
+  if (o.bag) { S.settings.bag = b.settings.bag; S.settings.bagEstimated = false; touchSettings(); }
+  if (ch) touchCourses(); else saveLocal();
+  if (!practice) rs.forEach(r => pushRound(r.id));
+  return o;
 }
 
 /* ---------- map, GPS and hole mapping ---------- */
@@ -2169,7 +2284,7 @@ function aimState(r, hi, geo) {
   const lie = h.shots.length ? startPos(h).lie : 'tee', teeShot = lie === 'tee' && h.par >= 4;
   const bag = S.settings.bag.filter(k => +k.carry > 0); if (!bag.length) return null;
   const reach = k => +k.total || +k.carry;
-  const auto = teeShot ? (bag.find(k => k.id === plan.club) || bag.slice().sort((p, q) => reach(q) - reach(p))[0]) : bag.slice().sort((p, q) => Math.abs(p.carry - toPin) - Math.abs(q.carry - toPin))[0];
+  const auto = teeShot ? (bag.find(k => k.id === plan.club) || bag.slice().sort((p, q) => reach(q) - reach(p))[0]) : (lie === 'tee' ? bag : offDeck(bag)).slice().sort((p, q) => Math.abs(p.carry - toPin) - Math.abs(q.carry - toPin))[0];
   const k = bag.find(q => q.id === a.club) || auto, mult = lie === 'rgh' ? 1.25 : lie === 'snd' ? 1.4 : lie === 'rec' ? 1.5 : 1;
   const inReach = reach(k) >= toPin - 12, b = base();
   const cost = (on, d) => on ? E.expected('grn', Math.max(1, d * 3), b) : E.expected('rgh', Math.max(1, d), b);
@@ -2445,7 +2560,7 @@ async function saveFile(name, text, type) {
 const BAG_HINT = 'strokeLedger.bagHint';
 const bagHintSeen = () => { try { return localStorage.getItem(BAG_HINT) === '1'; } catch (e) { return true; } };
 /** True while the bag is still exactly the standard one a new golfer starts with. */
-const bagIsStandard = () => { const b = S.settings.bag; return b.length === DEF_BAG.length && b.every((c, i) => { const d = DEF_BAG[i]; return c.id === d.id && c.name === d.name && +c.carry === d.carry && +c.total === d.total && +c.lat === d.lat && +c.depth === d.depth; }); };
+const bagIsStandard = (b = S.settings.bag) => { return b.length === DEF_BAG.length && b.every((c, i) => { const d = DEF_BAG[i]; return c.id === d.id && c.name === d.name && +c.carry === d.carry && +c.total === d.total && +c.lat === d.lat && +c.depth === d.depth; }); };
 function bagNudge() {
   if (practice || bagHintSeen() || !(bagIsStandard() || S.settings.bagEstimated)) return '';
   const why = S.settings.bagEstimated ? 'Your bag still holds estimated distances.' : 'The app starts with a standard set of 14 clubs and typical distances.';
@@ -2513,6 +2628,15 @@ function loadMapText(txt) {
   return { holes, cs };
 }
 
+/* ---------- when the device does not keep the data ---------- */
+const badText = () => { try { return localStorage.getItem(LS_BAD) || ''; } catch (e) { return ''; } };
+function saveTrouble() {
+  let h = '';
+  if (notSaved && !practice) h += `<div class="note maphint bknag" role="alert" id="notSaved"><span><b>Not saved.</b> This device is not keeping the app's data: its storage is full or blocked. What you enter now is lost when the app closes. Save a backup file before you close it.</span><span class="btnrow"><button type="button" class="btn sm" data-act="rescueSave">Save a backup file</button></span><span class="sub" id="rescueMsg"></span></div>`;
+  if (S.ui.view === 'rounds' && !curRound() && badText()) h += `<div class="note maphint bknag" role="alert" id="badData"><span><b>The data saved on this device could not be read.</b> The app started fresh and kept the unreadable copy. If you have a backup file, load it in Setup.</span><span class="btnrow"><button type="button" class="btn sm" data-act="badSave">Save that copy as a file</button><button type="button" class="btn ghost sm" data-act="badDrop">Throw it away</button></span><span class="sub" id="badMsg"></span></div>`;
+  return h;
+}
+
 /* ---------- render and events ---------- */
 const VIEW = { rounds:vRounds, stats:vStats, best:vBest, courses:vCourses, aim:vAim, expect:vExpect, guide:vGuide, setup:vSetup };
 function render() {
@@ -2520,7 +2644,7 @@ function render() {
   $('#tabs').innerHTML = TABS.map(([v, l]) => `<button class="tab" data-act="go" data-view="${v}" ${S.ui.view === v ? 'aria-current="page"' : ''}>${l}</button>`).join('');
   $('#setupBtn').setAttribute('aria-pressed', S.ui.view === 'setup');
   $('#baseSel').innerHTML = Object.keys(E.BASES).map(k => opt(k, E.BASES[k], base())).join('');
-  $('#view').innerHTML = (practice ? `<div class="pbanner" role="status"><span><b>Practice mode.</b> Nothing you change is being saved.</span><button class="btn sm" data-act="practiceOff">Leave practice mode</button></div>` : '') + VIEW[S.ui.view]();
+  $('#view').innerHTML = saveTrouble() + (practice ? `<div class="pbanner" role="status"><span><b>Practice mode.</b> Nothing you change is being saved.</span><button class="btn sm" data-act="practiceOff">Leave practice mode</button></div>` : '') + VIEW[S.ui.view]();
   syncUi();
   { const app = $('.app'); if (app) app.classList.toggle('focus', (S.ui.view === 'rounds' && !!curRound()) || (S.ui.view === 'courses' && !!S.ui.mapEd)); }
   mountMap();
@@ -2557,9 +2681,9 @@ const ACT = {
   },
   padMiss: el => { const p = S.ui.pad; if (!p) return; p.m = toggleMiss(p.m, el.dataset.v); render(); },
   padPen: el => { const p = S.ui.pad; if (!p) return; p.p = +el.dataset.v; render(); },
-  holed: () => { const h = curHole(), p = S.ui.pad; if (!h || !p) return; h.shots.push(mkShot(h, p)); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
+  holed: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return; h.shots.push(mkShot(h, p)); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
   reopen: () => { const h = curHole(); if (!h || !h.shots.length) return; const s = popShot(h); h.next = backTo(s); h.done = false; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
-  rehit: () => { const h = curHole(), p = S.ui.pad; if (!h || !p) return; const s = mkShot(h, p); s.p = Math.max(1, s.p || 0); h.shots.push(s); h.next = backTo(s); S.ui.pad = null; touchRound(S.ui.roundId); render(); },
+  rehit: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return; const s = mkShot(h, p); s.p = Math.max(1, s.p || 0); h.shots.push(s); h.next = backTo(s); S.ui.pad = null; touchRound(S.ui.roundId); render(); },
   undoShot: () => { const h = curHole(); if (!h || !h.shots.length) return; const s = popShot(h); h.next = backTo(s); S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
   editShot: el => { const i = +el.dataset.i; S.ui.editShot = S.ui.editShot === i ? null : i; render(); },
   edLie: el => { const t = finishRef(+el.dataset.i); if (!t) return; t.lie = el.dataset.v; touchRound(S.ui.roundId); render(); },
@@ -2573,6 +2697,7 @@ const ACT = {
       const k = 1 + unloggedAfter(h, i);                // putts with no length go with the putt they followed
       if (i + k === h.shots.length) { h.next = backTo(s); h.done = false; }
       h.shots.splice(i, k);
+      const f = h.shots[0]; if (i === 0 && f) { f.lie = s.lie; f.d = s.d; if (s.g) f.g = s.g; else delete f.g; }          // the hole still starts on the tee
     }
     S.ui.editShot = null; S.ui.pad = null; touchRound(S.ui.roundId); render();
   },
@@ -2651,13 +2776,18 @@ const ACT = {
     try { await navigator.clipboard.writeText(txt); msg.textContent = 'Copied.'; } catch (e) { S.ui.backup = txt; box.value = txt; box.focus(); box.select(); msg.textContent = 'Select all of the text in the box and copy it.'; }
   },
   restore: () => {
-    const msg = () => $('#backupMsg');
-    try {
-      const j = JSON.parse(S.ui.backup); if (!j || j.app !== 'stroke-ledger') throw new Error('x');
-      Object.keys(S.rounds).forEach(id => { if (!(j.rounds || {})[id]) removeRound(id); });
-      S.settings = normSettings(j.settings); S.courses = normCourses(j.courses); S.rounds = j.rounds || {}; Object.values(S.rounds).forEach(normRound); mergeGeo();
-      S.ui.confirm = null; S.ui.backup = ''; touchSettings(); touchCourses(); Object.keys(S.rounds).forEach(touchRound); if (!practice) markBackedUp(); render(); msg().textContent = 'Restored.';
-    } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; }
+    const msg = () => $('#backupMsg'); let b = null;
+    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }          // checked before anything here is removed
+    Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });
+    S.settings = b.settings; S.courses = b.courses; S.rounds = b.rounds; mergeGeo();
+    S.ui.confirm = null; S.ui.backup = ''; touchSettings(); touchCourses(); Object.keys(S.rounds).forEach(touchRound); if (!practice) markBackedUp(); render(); msg().textContent = 'Restored.';
+  },
+  mergeBackup: () => {
+    const msg = () => $('#backupMsg'); let b = null;
+    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }
+    const o = mergeBackup(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+    S.ui.confirm = null; S.ui.backup = ''; render();
+    msg().textContent = `Done: ${n(o.add.length, 'round')} added${o.newer.length ? `, ${o.newer.length} updated` : ''}${o.same + o.keep ? `, ${o.same + o.keep} already here` : ''}${o.courses.length ? `, ${n(o.courses.length, 'course')} added` : ''}${o.bag ? ', and the bag in the file is now yours' : ''}.`;
   }
 };
 function fillAim() {
@@ -2698,10 +2828,10 @@ const CH = {
     }
     render();
   },
-  nr: el => { S.ui.nr[el.dataset.k] = el.value; render(); },
+  nr: el => { S.ui.nr[el.dataset.k] = el.value; if (el.dataset.k === 'date') S.ui.nr.auto = ''; render(); },
   padD0: () => { const h = curHole(), p = S.ui.pad; if (h && p && h.par === 3 && p.cAuto) { resuggest(h, p); render(); } },
   edD: el => { const v = pf(el.value), t = finishRef(+el.dataset.i); if (t && v > 0) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
-  edD0: el => { const v = pf(el.value), s = curHole().shots[0]; if (s && v > 0) { s.d = v; touchRound(S.ui.roundId); } render(); },
+  edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
   roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; touchRound(r.id); } },
   statCourse: el => { S.ui.statCourse = el.value; render(); },
   cName: el => { const c = curCourse(); c.name = el.value.trim() || c.name; touchCourses(); render(); },
@@ -2727,17 +2857,17 @@ const SUB = {
   newRound: () => {
     const nr = S.ui.nr, segs = [[nr.c1, nr.t1], [nr.c2, nr.t2]].filter(x => courseById(x[0]));
     if (!segs.length) return;
-    const r = { id:uid(), date:nr.date || today(), createdAt:Date.now(), updatedAt:0, notes:'', segs:[], holes:[] };
+    const r = { id:uid(), date:roundDate(nr), createdAt:Date.now(), updatedAt:0, notes:'', segs:[], holes:[] };
     segs.forEach(([cid, tn]) => {
       const c = courseById(cid), tee = c.tees.find(t => t.name === tn) || c.tees[0] || { name:'', yards:[] };
       r.segs.push({ courseId:cid, name:c.name, tee:tee.name });
       c.holes.forEach((x, i) => r.holes.push({ cid, n:i + 1, par:+x.par || 4, yards:+tee.yards[i] || 0, shots:[], done:false }));
     });
-    S.rounds[r.id] = r; S.ui.roundId = r.id; S.ui.hole = 0; S.ui.pad = null; S.ui.editShot = null; touchRound(r.id); render(); window.scrollTo(0, 0);
+    S.rounds[r.id] = r; S.ui.roundId = r.id; S.ui.hole = 0; S.ui.pad = null; S.ui.editShot = null; nr.date = ''; touchRound(r.id); render(); window.scrollTo(0, 0);
     if (persistState !== 'yes' && !practice) askPersist();
   },
   addShot: () => {
-    const h = curHole(), p = S.ui.pad; if (!h || !p) return;
+    const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return;
     const d = pf(p.d);
     if (!(d > 0)) { p.err = `Enter how far the ball has left to the hole, in ${p.lie === 'grn' ? 'feet' : 'yards'}. If it went in, tap Holed it.`; render(); return; }
     h.shots.push(mkShot(h, p)); h.next = Object.assign({ lie:p.lie, d }, p.g ? { g:p.g } : {}); S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render();
@@ -2842,6 +2972,9 @@ Object.assign(ACT, {
     catch (e) { if (msg) msg.textContent = "Couldn't save a file here."; }
   },
   hintOff: () => { try { localStorage.setItem('strokeLedger.hint', '1'); } catch (e) { /* ignore */ } render(); },
+  rescueSave: async () => { await doBackup($('#rescueMsg')); },
+  badSave: async () => { const m = $('#badMsg'); try { const r = await saveFile(`Stroke Ledger unreadable data ${today()}.txt`, badText(), 'text/plain'); if (m) m.textContent = r === 'cancelled' ? '' : 'Saved.'; } catch (e) { if (m) m.textContent = "Couldn't save a file here."; } },
+  badDrop: () => { try { localStorage.removeItem(LS_BAD); } catch (e) { /* ignore */ } render(); },
   bagSetup: () => { go('setup'); const el = $('#bagCard'); if (el) el.scrollIntoView({ block:'start' }); },
   bagKeep: () => { try { localStorage.setItem(BAG_HINT, '1'); } catch (e) { /* ignore */ } render(); },
   useGps: el => {
@@ -2877,6 +3010,8 @@ document.addEventListener('pointermove', e => {
   tip.innerHTML = `<b>Aim ${a === 0 ? 'centre' : Math.abs(a) + (a < 0 ? ' left' : ' right')}</b><br>` + lastTee.map(r => { const c = r.plan.curve.find(x => x.a === a); return c ? `${esc(r.c.name)} ${c.v.toFixed(2)}` : ''; }).filter(Boolean).join('<br>');
 });
 { let lastW = window.innerWidth; window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; later('rz', () => { if (S.ui.view === 'stats' || S.ui.view === 'aim' || S.ui.view === 'guide') render(); }, 200); }); }
+window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue)) render(); });
+document.addEventListener('visibilitychange', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== S.ui.view) { S.ui.view = v; S.ui.confirm = null; render(); } });
 
 loadLocal();

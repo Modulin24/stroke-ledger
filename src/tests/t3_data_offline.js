@@ -40,7 +40,7 @@ const seedGeo = p => p.evaluate(([tee, g]) => { const d = JSON.parse(localStorag
   await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   t.ok(await p.evaluate(() => SLMap.photo.state) === 'nokey' && t.state.styles === 0 && t.state.tiles === 0, 'no key: Esri is never contacted');
   t.ok(/map key has not been added/.test(await t.text('.mapmsg')) && await p.locator('.mapattr').isHidden(), 'no key: a note explains, no Esri credit shown');
-  t.ok(/Centre\s*387/i.test((await t.text('#fcb')).replace(/\n/g, ' ')), 'no key: distances still work');
+  t.ok(/Centre\s*385/i.test((await t.text('#fcb')).replace(/\n/g, ' ')), 'no key: distances still work');
   await t.tapMap([18.4392, -69.9902]);
   t.ok(/Pin dropped \d+ yards from the flag/.test(await t.text('#markMsg')), 'no key: marking by tap still works', await t.text('#markMsg'));
   await t.shot('t3-nokey');
@@ -77,7 +77,7 @@ const seedGeo = p => p.evaluate(([tee, g]) => { const d = JSON.parse(localStorag
   t.ok((await t.text('.brand h1')).trim().toUpperCase() === 'STROKE LEDGER' && await p.locator('.rcard').count() >= 1, 'app opens offline with its data');
   await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   t.ok(await p.evaluate(() => SLMap.photo.state) === 'offline' && /No connection for the satellite photo/.test(await t.text('.mapmsg')), 'offline: map says the photo needs a connection');
-  t.ok(/Centre\s*387/i.test((await t.text('#fcb')).replace(/\n/g, ' ')), 'offline: distances still work');
+  t.ok(/Centre\s*385/i.test((await t.text('#fcb')).replace(/\n/g, ' ')), 'offline: distances still work');
   await t.tapMap([18.4392, -69.9902]);
   await p.click('button[data-act=padClub][data-v=D]'); await p.click('form[data-sub=addShot] button[type=submit]');
   const d2 = await t.data(), h = Object.values(d2.rounds).find(r => !r.example).holes[0];

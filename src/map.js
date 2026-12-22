@@ -10,14 +10,18 @@ const SLMap = (() => {
   const okPoly = g => Array.isArray(g) && g.length >= 3 && g.every(ok);
 
   /* ---------- geometry ---------- */
+  // The earth is not a ball: a degree north-south and a degree east-west have their own radius at each latitude (WGS 84, the GPS's own model).
+  // Treating it as a ball read up to 2 yards long on a 500-yard hole that runs north-south.
+  const radii = lat => { const s = Math.sin(lat * rad), w = 1 - 0.00669437999014 * s * s; return [6335439.327 / (w * Math.sqrt(w)), 6378137 / Math.sqrt(w) * Math.cos(lat * rad)]; };
   function dist(a, b) {
+    if (Math.abs(a[0] - b[0]) < 0.2 && Math.abs(a[1] - b[1]) < 0.2) { const [m, p] = radii((a[0] + b[0]) / 2); return Math.hypot((b[0] - a[0]) * rad * m, (b[1] - a[1]) * rad * p) * YD; }
     const dLat = (b[0] - a[0]) * rad, dLng = (b[1] - a[1]) * rad;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(h))) * YD;
   }
   // A flat frame around an origin: x east, y north, in yards. Accurate to a few centimetres over a golf hole.
-  const toXY = (o, p) => [(p[1] - o[1]) * rad * R * Math.cos(o[0] * rad) * YD, (p[0] - o[0]) * rad * R * YD];
-  const toLL = (o, v) => [o[0] + v[1] / YD / R / rad, o[1] + v[0] / YD / (R * Math.cos(o[0] * rad)) / rad];
+  const toXY = (o, p) => { const [m, q] = radii(o[0]); return [(p[1] - o[1]) * rad * q * YD, (p[0] - o[0]) * rad * m * YD]; };
+  const toLL = (o, v) => { const [m, q] = radii(o[0]); return [o[0] + v[1] / YD / m / rad, o[1] + v[0] / YD / q / rad]; };
   const bearing = (a, b) => { const v = toXY(a, b); return (Math.atan2(v[0], v[1]) / rad + 360) % 360; };   // degrees clockwise from north
   const dest = (a, brg, yd) => toLL(a, [Math.sin(brg * rad) * yd, Math.cos(brg * rad) * yd]);
   function centroid(poly) {
@@ -112,11 +116,11 @@ const SLMap = (() => {
   /** A position taken now, for marking a spot. Resolves with null when the phone cannot give one in time. */
   function locate(ms) {
     return new Promise(res => {
-      if (gps.fix && Date.now() - gps.fix.t < 5000) return res(gps.fix);
+      if (gps.fix && Date.now() - gps.fix.t < 1500) return res(gps.fix);          // anything older is where you were: five seconds is eight yards at a walk
       if (!navigator.geolocation) return res(null);
       let done = false; const fin = v => { if (!done) { done = true; res(v); } };
       navigator.geolocation.getCurrentPosition(p => { gps.fix = { ll: r6([p.coords.latitude, p.coords.longitude]), acc: p.coords.accuracy, t: Date.now() }; gps.err = ''; tell(); fin(gps.fix); },
-        e => { gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); fin(null); }, { enableHighAccuracy: true, maximumAge: 3000, timeout: ms });
+        e => { gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); fin(null); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: ms });
       setTimeout(() => fin(gps.fix && Date.now() - gps.fix.t < 15000 ? gps.fix : null), ms + 600);
     });
   }

@@ -11,7 +11,7 @@ On an iPhone, open that link in Safari, tap Share, then **Add to Home Screen**.
 ## Good to know
 
 - Everything you enter stays on your own device. Nothing is uploaded and nothing syncs between devices.
-  Save a backup file from Setup now and then.
+  Save a backup file from Setup now and then. Loading one on another device adds its rounds to what is there.
 - The satellite photo comes from Esri (ArcGIS World Imagery). Map drawing is by MapLibre GL JS.
 - This is a homemade tool shared between friends. It is not affiliated with any golf brand or app.
 
@@ -23,7 +23,7 @@ On an iPhone, open that link in Safari, tap Share, then **Add to Home Screen**.
   from the sources in `src/` by running `python3 src/build.py`. Edit the sources, not the built files.
 - `src/geo.json` holds the tee and green pins that ship with the app. `python3 src/add_map.py <map file>`
   adds the pins from a course map file saved in the app's Setup page.
-- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t8`) run the app in an emulated iPhone.
+- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t9`) run the app in an emulated iPhone.
 
 ## Licences of the parts used
 

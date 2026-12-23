@@ -293,21 +293,21 @@ const SGE = (() => {
   }
   const cdf = z => 0.5 * (1 + erf(z / Math.SQRT2));
 
-  /** Tee shot: lateral corridor model. Returns expected score by aim offset (yards right of fairway centre). */
+  /** Tee shot: lateral corridor model. Returns expected score by aim offset (yards right of fairway centre). side: how far right of the aim the shots sit. */
   function teePlan(p, base) {
-    const rem = Math.max(20, p.len - p.total), half = p.fw / 2, sg = Math.max(1, p.sigma);
+    const rem = Math.max(20, p.len - p.total), half = p.fw / 2, sg = Math.max(1, p.sigma), side = p.side || 0;
     const E = { fwy: expected('fwy', rem, base), rgh: expected('rgh', rem, base), rec: expected('rec', rem, base),
       snd: expected('snd', rem, base), pen: 1 + expected('rgh', rem + 15, base) };
     const zones = [
       { a:-Infinity, b:-(half + p.l1), t:p.lType }, { a:-(half + p.l1), b:-half, t:'rgh' }, { a:-half, b:half, t:'fwy' },
       { a:half, b:half + p.r1, t:'rgh' }, { a:half + p.r1, b:Infinity, t:p.rType }
     ];
-    const lim = Math.ceil(half + Math.max(p.l1, p.r1) + 15), curve = [];
+    const lim = Math.ceil(half + Math.max(p.l1, p.r1) + 15 + Math.abs(side)), curve = [];
     let best = null;
     for (let a = -lim; a <= lim; a++) {
       let sum = 0, pOb = 0, pFw = 0, pPen = 0;
       for (const z of zones) {
-        const pr = (z.b === Infinity ? 1 : cdf((z.b - a) / sg)) - (z.a === -Infinity ? 0 : cdf((z.a - a) / sg));
+        const pr = (z.b === Infinity ? 1 : cdf((z.b - a - side) / sg)) - (z.a === -Infinity ? 0 : cdf((z.a - a - side) / sg));
         if (z.t === 'ob') pOb += pr; else sum += pr * E[z.t];
         if (z.t === 'fwy') pFw += pr;
         if (z.t === 'pen') pPen += pr;
@@ -320,12 +320,14 @@ const SGE = (() => {
     return { curve, best, center: curve.find(c => c.a === 0), rem, lim };
   }
 
-  /** Approach: 2-D green model. x across the green from its left edge, y from the front edge, yards. */
+  /** Approach: 2-D green model. x across the green from its left edge, y from the front edge, yards. side: how far right of the aim the shots sit. */
   function approachPlan(p, base) {
-    const zs = [], ws = []; let wt = 0;
-    for (let z = -2.5; z <= 2.5001; z += 0.5) { const w = Math.exp(-z * z / 2); zs.push(z); ws.push(w); wt += w; }
+    // the pattern as 31 x 31 spots out to 3 times the ±; the price of a spot is worked out once per square yard
+    const zs = [], ws = [], memo = new Map(), side = p.side || 0; let wt = 0;
+    for (let i = -15; i <= 15; i++) { const z = i / 5, w = Math.exp(-z * z / 2); zs.push(z); ws.push(w); wt += w; }
     for (let i = 0; i < ws.length; i++) ws[i] /= wt;
-    const after = (x, y) => {
+    const after = (X, Y) => { const a = Math.floor(X), b = Math.floor(Y), k = (a + 500) * 2000 + b + 500; let r = memo.get(k); if (!r) memo.set(k, r = spot(a + 0.5, b + 0.5)); return r; };
+    const spot = (x, y) => {
       const dist = Math.hypot(x - p.px, y - p.py);
       if (x >= 0 && x <= p.gw && y >= 0 && y <= p.gd) return { t:'grn', e: expected('grn', Math.max(1, dist * 3), base) };
       const dx = x < 0 ? -x : x > p.gw ? x - p.gw : 0, dy = y < 0 ? -y : y > p.gd ? y - p.gd : 0;
@@ -337,14 +339,14 @@ const SGE = (() => {
     const evalAim = (ax, ay) => {
       let sum = 0, pOb = 0, pGreen = 0, pBad = 0, pSand = 0;
       for (let i = 0; i < zs.length; i++) for (let j = 0; j < zs.length; j++) {
-        const w = ws[i] * ws[j], r = after(ax + zs[i] * p.sx, ay + zs[j] * p.sy);
+        const w = ws[i] * ws[j], r = after(ax + side + zs[i] * p.sx, ay + zs[j] * p.sy);
         if (r.t === 'ob') { pOb += w; pBad += w; } else sum += w * r.e;
         if (r.t === 'grn') pGreen += w; else if (r.t === 'pen') pBad += w; else if (r.t === 'snd') pSand += w;
       }
       return { ax, ay, v: (1 + pOb + sum) / (1 - pOb), green: pGreen, bad: pBad, sand: pSand };
     };
     let best = null;
-    for (let ax = -4; ax <= p.gw + 4; ax++) for (let ay = -4; ay <= p.gd + 4; ay++) {
+    for (let ax = -4 - Math.max(0, Math.round(side)); ax <= p.gw + 4 - Math.min(0, Math.round(side)); ax++) for (let ay = -4; ay <= p.gd + 4; ay++) {
       const r = evalAim(ax, ay);
       if (!best || r.v < best.v - 1e-9) best = r;
     }

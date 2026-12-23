@@ -53,6 +53,13 @@ const SLMap = (() => {
     if (ts.length < 2) return { c: dc, f: null, b: null, inside: false };
     return { c: dc, f: Math.min(...ts), b: Math.max(...ts), inside: false };
   }
+  /** How far away an outline starts and ends, from a spot: what it takes to reach it, and to be past all of it. */
+  function span(from, poly) {
+    const P = poly.map(p => toXY(from, p)); if (inXY([0, 0], P)) return { near: 0, far: Math.max(...P.map(p => Math.hypot(p[0], p[1]))) };
+    let near = Infinity;
+    P.forEach((a, i) => { const b = P[(i + 1) % P.length], d = [b[0] - a[0], b[1] - a[1]], L = d[0] * d[0] + d[1] * d[1], t = L ? Math.max(0, Math.min(1, -(a[0] * d[0] + a[1] * d[1]) / L)) : 0; near = Math.min(near, Math.hypot(a[0] + t * d[0], a[1] + t * d[1])); });
+    return { near, far: Math.max(...P.map(p => Math.hypot(p[0], p[1]))) };
+  }
   /** A ring around a centre: sx yards either side of the line of play, sy yards short and long of it. */
   function ellipse(c, brg, sx, sy, n = 56) {
     const co = Math.cos(brg * rad), si = Math.sin(brg * rad), out = [];
@@ -61,31 +68,100 @@ const SLMap = (() => {
   }
   const circle = (c, r, n = 14) => ellipse(c, 0, r, r, n).map(r6);
 
-  /** The aim point with the lowest expected score for a shot pattern, given the green's outline and the flag.
-      cost(onGreen, yardsToFlag) is the strokes still needed from a finishing spot. Works on a 1-yard grid of finishing
-      spots laid along the line of play, so every aim point is judged against the same map of costs. */
-  function bestAim(o) {
+  /* ---------- the best aim ---------- */
+  // Outlines drawn on a hole: w water, o out of bounds, t trees, s sand, f fairway. In the search they carry the lie a ball there has.
+  const HAZ = { w:'w', o:'o', t:'rec', s:'snd', f:'fwy' };
+  const okHaz = h => !!h && !!HAZ[h.k] && okPoly(h.p);
+  /** A hole as the aim search sees it: a flat frame with the shot at [0, 0] and the middle of the green straight up, the outlines in that frame, and
+      the price of every finishing spot. cost(lie, yards to the flag) is the strokes still needed from there. again is what the hole costs from the
+      spot being hit from: out of bounds costs a penalty stroke and that. Water costs a penalty stroke and a drop in the rough where the ball last crossed in. */
+  function field(o) {
     const c = centroid(o.green), th = bearing(o.from, c) * rad, co = Math.cos(th), si = Math.sin(th);
-    const uv = p => { const v = toXY(c, p); return [v[0] * co - v[1] * si, v[0] * si + v[1] * co]; };          // u: right of the line, v: along it
-    const back = q => toLL(c, [q[0] * co + q[1] * si, -q[0] * si + q[1] * co]);
-    const G = o.green.map(uv), pin = uv(o.pin || c), K = 2.5, N = 17;
-    const us = G.map(p => p[0]), vs = G.map(p => p[1]), gu0 = Math.min(...us), gu1 = Math.max(...us), gv0 = Math.min(...vs), gv1 = Math.max(...vs);
-    const u0 = Math.floor(gu0 - K * o.sx - 6), v0 = Math.floor(gv0 - K * o.sy - 6), W = Math.ceil(gu1 + K * o.sx + 6) - u0 + 1, Hh = Math.ceil(gv1 + K * o.sy + 6) - v0 + 1;
-    const C = new Float32Array(W * Hh), ON = new Uint8Array(W * Hh);
-    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { const L = [u0 + x, v0 + y], on = inXY(L, G); ON[y * W + x] = on ? 1 : 0; C[y * W + x] = o.cost(on, Math.hypot(L[0] - pin[0], L[1] - pin[1])); }
-    const S = []; let wsum = 0;
-    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const zx = -K + 2 * K * i / (N - 1), zy = -K + 2 * K * j / (N - 1), w = Math.exp(-(zx * zx + zy * zy) / 2); S.push([zx * o.sx, zy * o.sy, w]); wsum += w; }
-    const score = A => {
-      let v = 0, g = 0;
-      for (const s of S) { const x = Math.min(W - 1, Math.max(0, Math.round(A[0] + s[0] - u0))), y = Math.min(Hh - 1, Math.max(0, Math.round(A[1] + s[1] - v0))), k = y * W + x; v += s[2] * C[k]; if (ON[k]) g += s[2]; }
-      return { v: v / wsum, green: g / wsum };
+    const uv = p => { const v = toXY(o.from, p); return [v[0] * co - v[1] * si, v[0] * si + v[1] * co]; };
+    const back = q => toLL(o.from, [q[0] * co + q[1] * si, -q[0] * si + q[1] * co]);
+    const shape = (k, pts) => { const P = pts.map(uv), us = P.map(q => q[0]), vs = P.map(q => q[1]); return { k, P, u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) }; };
+    const G = shape('grn', o.green), Z = (o.haz || []).filter(okHaz).map(h => shape(HAZ[h.k], h.p)), pin = uv(o.pin || c);
+    const inside = (L, z) => L[0] >= z.u0 && L[0] <= z.u1 && L[1] >= z.v0 && L[1] <= z.v1 && inXY(L, z.P);
+    const find = (L, k) => Z.find(z => z.k === k && inside(L, z));
+    const toPin = L => Math.hypot(L[0] - pin[0], L[1] - pin[1]);
+    /** Where a ball on its way to L last crossed into the water it finished in. */
+    const crossing = (L, z) => {
+      let t = -1;
+      for (let i = 0, n = z.P.length; i < n; i++) {
+        const a = z.P[i], b = z.P[(i + 1) % n], d = [b[0] - a[0], b[1] - a[1]], den = L[0] * d[1] - L[1] * d[0]; if (Math.abs(den) < 1e-9) continue;
+        const q = (a[0] * d[1] - a[1] * d[0]) / den, r = (a[0] * L[1] - a[1] * L[0]) / den;
+        if (q > t && q < 1 && r >= 0 && r <= 1) t = q;
+      }
+      return t > 0 ? [L[0] * t, L[1] * t] : L;
     };
-    let best = null;
-    for (let u = gu0 - 3; u <= gu1 + 3; u += 1) for (let v = gv0 - 3; v <= gv1 + 3; v += 1) { const r = score([u, v]); if (!best || r.v < best.v) best = { v: r.v, green: r.green, a: [u, v] }; }
-    const atPin = score(pin);
-    if (atPin.v <= best.v + 0.01) best = { v: atPin.v, green: atPin.green, a: pin };      // no real gain from aiming away: aim at the flag
-    return { pt: r6(back(best.a)), v: best.v, green: best.green, pin: atPin, score: p => score(uv(p)) };
+    const spot = L => {
+      if (find(L, 'o')) return ['o', 1 + o.again];
+      const w = find(L, 'w'); if (w) return ['w', 1 + o.cost('rgh', toPin(crossing(L, w)))];
+      if (inside(L, G)) return ['grn', o.cost('grn', toPin(L))];
+      for (const k of ['snd', 'fwy', 'rec']) if (find(L, k)) return [k, o.cost(k, toPin(L))];
+      return ['rgh', o.cost('rgh', toPin(L))];
+    };
+    return { uv, back, spot, G, Z, pin, c: uv(c) };
   }
+  const LIE = ['rgh', 'fwy', 'grn', 'snd', 'rec', 'w', 'o'], FAR = 3.2;          // a pattern is followed out to 3.2 times its ±: 99.9% of the shots
+  const shares = (v, n) => ({ v, green: n[2], p: { rgh: n[0], fwy: n[1], grn: n[2], snd: n[3], rec: n[4], w: n[5], o: n[6] } });
+  /** The price of every square yard in a box of aims and the ground a pattern aimed there can reach. price(A): the average over the whole pattern of a
+      shot aimed at A. all(): that average for every aim in the box, a yard apart, as [u, v, average].
+      s: { sx, sy, side } in yards: the ± left-right and long-short, and how far right of the aim the pattern sits. */
+  function patch(F, box, s) {
+    const px = FAR * s.sx + Math.abs(s.side) + 2, py = FAR * s.sy + 2, u0 = box[0] - px, v0 = box[2] - py, W = Math.ceil(box[1] + px - u0) + 1, H = Math.ceil(box[3] + py - v0) + 1;
+    const C = new Float64Array(W * H), T = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const z = F.spot([u0 + x, v0 + y]), k = y * W + x; C[k] = z[1]; T[k] = LIE.indexOf(z[0]); }
+    const bell = (from, n, mid, sd) => { const w = new Float64Array(n); let t = 0; for (let i = 0; i < n; i++) { const z = (from + i - mid) / sd; if (z > -FAR && z < FAR) t += w[i] = Math.exp(-z * z / 2); } for (let i = 0; i < n; i++) w[i] /= t; return w; };
+    const price = A => {
+      const wx = bell(u0, W, A[0] + s.side, s.sx), wy = bell(v0, H, A[1], s.sy), n = new Float64Array(7); let v = 0;
+      for (let y = 0; y < H; y++) if (wy[y]) for (let x = 0; x < W; x++) if (wx[x]) { const w = wx[x] * wy[y], k = y * W + x; v += w * C[k]; n[T[k]] += w; }
+      return shares(v, n);
+    };
+    const all = () => {          // the same average, worked out for every aim at once: first across the line of play, then along it
+      const x0 = Math.round(px), nx = Math.floor(box[1] - box[0]) + 1, y0 = Math.round(py), ny = Math.floor(box[3] - box[2]) + 1, rx = Math.ceil(px), ry = Math.ceil(py);
+      const kx = bell(-rx, 2 * rx + 1, s.side, s.sx), ky = bell(-ry, 2 * ry + 1, 0, s.sy), A = new Float64Array(nx * H), out = [];
+      for (let y = 0; y < H; y++) for (let x = 0; x < nx; x++) { let t = 0; for (let i = -rx; i <= rx; i++) { const w = kx[i + rx], c = x0 + x + i; if (w && c >= 0 && c < W) t += w * C[y * W + c]; } A[y * nx + x] = t; }
+      for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { let t = 0; for (let i = -ry; i <= ry; i++) { const w = ky[i + ry], r = y0 + y + i; if (w && r >= 0 && r < H) t += w * A[r * nx + x]; } out.push([u0 + x0 + x, v0 + y0 + y, t]); }
+      return out;
+    };
+    return { price, all };
+  }
+  // The same question comes back at every redraw of the screen: the last answers are kept. tag names the cost function, which cannot be compared.
+  const asked = new Map();
+  function once(kind, o, work) {
+    const k = kind + JSON.stringify([o.tag, o.from, o.green, o.pin, o.haz, o.sx, o.sy, o.side, o.d, o.again]); let r = asked.get(k);
+    if (!r) { r = work(); asked.set(k, r); if (asked.size > 60) asked.delete(asked.keys().next().value); }
+    return r;
+  }
+  /** The aim point with the lowest expected score for a shot at the green, given its outline, the flag, the hazards and the golfer's pattern.
+      o: { from, green, pin, haz, sx, sy, side, cost, again }. Every spot on and around the green is tried, a yard apart. */
+  const bestAim = o => once('aim', o, () => {
+    const F = field(o), s = { sx:o.sx, sy:o.sy, side:o.side || 0 }, G = F.G, wide = F.Z.length || s.side ? 14 : 3;
+    const P = patch(F, [G.u0 - wide - Math.max(0, s.side), G.u1 + wide - Math.min(0, s.side), G.v0 - wide, G.v1 + wide], s);          // a pattern that sits right needs room on the left
+    const top = P.all().reduce((a, b) => b[2] < a[2] ? b : a), atPin = P.price(F.pin), mid = [F.pin[0] - s.side, F.pin[1]], atMid = s.side ? P.price(mid) : atPin;
+    let best = Object.assign(P.price(top), { a: [top[0], top[1]] });
+    if (atMid.v <= best.v + 0.01) best = Object.assign({}, atMid, { a: mid });      // no real gain from aiming away: put the middle of the pattern on the flag
+    return { pt: r6(F.back(best.a)), v: best.v, green: best.green, p: best.p, pin: atPin, off: [best.a[0] - F.pin[0], best.a[1] - F.pin[1]],
+      score: q => { const A = F.uv(q); return patch(F, [A[0], A[0], A[1], A[1]], s).price(A); } };          // an aim the golfer picked, anywhere on the photo
+  });
+  /** The best line for a tee shot on a par 4 or 5: for one club, every direction within 35 degrees of the green, half a degree apart, then finer.
+      o: { from, green, pin, haz, d, sx, sy, side, cost, again }, d being how far the club goes. The pattern turns with the line. */
+  const bestLine = o => once('line', o, () => {
+    const F = field(o), side = o.side || 0, memo = new Map();
+    // the pattern as a grid of spots: a coarse one to scan with, a fine one for the answer
+    const spots = m => { const N = []; let sum = 0; for (let i = -32; i <= 32; i += m) for (let j = -32; j <= 32; j += m) { const w = Math.exp(-(i * i + j * j) / 200); sum += w; N.push([i / 10 * o.sx + side, j / 10 * o.sy, w]); } N.forEach(n => { n[2] /= sum; }); return N; }, rough = spots(3), fine = spots(1);
+    const spot = (u, v) => { const x = Math.round(u / 2), y = Math.round(v / 2), k = (x + 1000) * 4000 + y + 500; let r = memo.get(k); if (!r) { const z = F.spot([2 * x, 2 * y]); r = [LIE.indexOf(z[0]), z[1]]; memo.set(k, r); } return r; };
+    const price = (A, N = fine) => { const len = Math.hypot(A[0], A[1]) || 1, sn = A[0] / len, cs = A[1] / len, n = new Float64Array(7); let v = 0; for (const q of N) { const w = q[2], r = spot(A[0] + q[0] * cs + q[1] * sn, A[1] - q[0] * sn + q[1] * cs); v += w * r[1]; n[r[0]] += w; } return shares(v, n); };
+    const at = a => [Math.sin(a * rad) * o.d, Math.cos(a * rad) * o.d], straight = price(at(0));
+    let best = null; const look = (a, N) => { const r = price(at(a), N); if (!best || r.v < best.v) best = Object.assign(r, { deg: a }); };
+    for (let a = -35; a <= 35; a += 1) look(a, rough);
+    const mid = best.deg; best = null; for (let a = mid - 1.5; a <= mid + 1.51; a += 0.5) look(a, fine);
+    const deg0 = -Math.asin(Math.max(-0.5, Math.min(0.5, side / o.d))) / rad, onLine = side ? price(at(deg0)) : straight;
+    if (onLine.v <= best.v + 0.005) best = Object.assign({}, onLine, { deg: deg0 });          // no real gain from turning away: put the middle of the pattern on the line to the green
+    const A = at(best.deg);
+    return { pt: r6(F.back(A)), v: best.v, green: best.green, p: best.p, deg: best.deg, off: A[0], left: Math.hypot(A[0] - F.pin[0], A[1] - F.pin[1]), straight, score: q => price(F.uv(q)) };
+  });
 
   /* ---------- GPS ---------- */
   const GK = 'strokeLedger.gps';
@@ -212,7 +288,10 @@ const SLMap = (() => {
   const at = m => { const p = m.getLngLat(); return r6([p.lat, p.lng]); };
   function addOverlays() {
     const src = id => map.addSource(id, { type: 'geojson', data: fc([]) });
-    ['sl-acc', 'sl-green', 'sl-path', 'sl-aim', 'sl-pat'].forEach(src);
+    ['sl-acc', 'sl-haz', 'sl-green', 'sl-path', 'sl-aim', 'sl-pat'].forEach(src);
+    const tint = ['match', ['get', 'k'], 'w', '#3f9bff', 'o', '#ff5a52', 't', '#0d5a2c', 's', '#ffe08a', 'f', '#a6ff9e', '#ffffff'];
+    map.addLayer({ id: 'sl-haz-f', type: 'fill', source: 'sl-haz', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': tint, 'fill-opacity': ['case', ['==', ['get', 'k'], 'f'], 0.12, 0.3] } });
+    map.addLayer({ id: 'sl-haz-l', type: 'line', source: 'sl-haz', paint: { 'line-color': tint, 'line-width': ['case', ['boolean', ['get', 'on'], false], 3, 1.6], 'line-opacity': 0.95 } });
     map.addLayer({ id: 'sl-acc', type: 'fill', source: 'sl-acc', paint: { 'fill-color': '#3987e5', 'fill-opacity': 0.16 } });
     map.addLayer({ id: 'sl-green-f', type: 'fill', source: 'sl-green', paint: { 'fill-color': '#7dffb5', 'fill-opacity': ['case', ['boolean', ['get', 'edit'], false], 0.28, 0.1] } });
     map.addLayer({ id: 'sl-green-l', type: 'line', source: 'sl-green', paint: { 'line-color': '#ffffff', 'line-width': ['case', ['boolean', ['get', 'edit'], false], 2.5, 1.6], 'line-opacity': 0.95 } });
@@ -238,7 +317,8 @@ const SLMap = (() => {
     if (!a || !ok(a.pt) || !ok(a.from)) { setData('sl-aim', []); setData('sl-pat', []); return; }
     const brg = bearing(a.from, a.pt);
     setData('sl-aim', [line([a.from, a.pt])]);
-    setData('sl-pat', [poly(ellipse(a.pt, brg, a.sx * RING[1], a.sy * RING[1]), { k: 2 }), poly(ellipse(a.pt, brg, a.sx * RING[0], a.sy * RING[0]), { k: 1 })]);
+    const mid = a.side ? dest(a.pt, brg + 90, a.side) : a.pt;          // the usual miss: aim at the cross, and this is where the shots finish
+    setData('sl-pat', [poly(ellipse(mid, brg, a.sx * RING[1], a.sy * RING[1]), { k: 2 }), poly(ellipse(mid, brg, a.sx * RING[0], a.sy * RING[0]), { k: 1 })]);
   }
   function many(kind, n, make) {
     const L = lists[kind];
@@ -246,9 +326,14 @@ const SLMap = (() => {
     L.forEach((m, i) => { if (i >= n && m._on) { m.remove(); m._on = false; } });
     return L;
   }
+  /** The hole's outlines: water, out of bounds, trees, sand, fairway. on: the one being drawn, which may not be closed yet. */
+  function drawHaz(hz, on) {
+    setData('sl-haz', (hz || []).map((h, i) => { const p = (h && h.p || []).filter(ok), q = { k: h && h.k, on: i === on }; return p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));
+  }
   function sync() {
     if (!ready || !model) return;
     const m = model, ed = m.mode === 'edit';
+    drawHaz(m.haz, ed ? m.hz : null);
     setData('sl-green', m.green && m.green.length >= 3 ? [poly(m.green, { edit: ed })] : m.green && m.green.length === 2 ? [line(m.green, { edit: ed })] : []);
     // the ball's journey: a line through every known spot, broken where a spot is unknown
     const segs = []; let run = [];
@@ -272,10 +357,14 @@ const SLMap = (() => {
     place(aim, !ed && m.aim ? m.aim.pt : null);
     if (!aim._w) { aim._w = 1; aim.on('drag', () => model && model.aim && drawAim(Object.assign({}, model.aim, { pt: at(aim) }))); aim.on('dragend', () => H.aimMove && H.aimMove(at(aim))); }
     drawAim(ed ? null : m.aim);
-    const vs = ed && m.green ? m.green : [];
+    const one = ed && m.hz != null && m.haz && m.haz[m.hz], vs = !ed ? [] : m.hz === undefined ? m.green || [] : one ? one.p : [];          // the dots to drag: the green's, or those of the outline picked
     const V = many('vert', vs.length, i => {
       const k = new maplibregl.Marker({ element: el('mk-v', '<i></i>'), draggable: true }); k._on = false;
-      k.on('drag', () => { if (!model || !model.green) return; const g = model.green.slice(); g[i] = at(k); setData('sl-green', g.length >= 3 ? [poly(g, { edit: true })] : []); });
+      k.on('drag', () => {
+        if (!model) return;
+        if (model.hz !== undefined) { const hz = (model.haz || []).map((h, j) => j === model.hz ? { k: h.k, p: h.p.map((q, n) => n === i ? at(k) : q) } : h); drawHaz(hz, model.hz); return; }
+        if (!model.green) return; const g = model.green.slice(); g[i] = at(k); setData('sl-green', g.length >= 3 ? [poly(g, { edit: true })] : []);
+      });
       k.on('dragend', () => H.vertMove && H.vertMove(i, at(k)));
       return k;
     });
@@ -362,7 +451,7 @@ const SLMap = (() => {
   /** The page no longer shows a map: stop the GPS so it does not drain the battery. */
   function hide() { model = null; if (host && host.parentNode) { host.parentNode.removeChild(host); [msgEl, attrEl].forEach(x => x.parentNode && x.parentNode.removeChild(x)); } gpsPause(); }
 
-  return { YD, RING, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, ellipse, circle, bestAim, toXY, toLL,
+  return { YD, RING, HAZ, okHaz, bestLine, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, span, ellipse, circle, bestAim, toXY, toLL,
     gps, fresh, locate, gpsSet, gpsMode, onGps: f => { subs.add(f); return () => subs.delete(f); }, show, hide, view, photo, hasKey: () => !!String(CFG().esriKey || '').trim(), lib: () => !!window.maplibregl,
     mapCenter: () => lastCenter, redraw: sync, _map: () => map, _ready: () => ready };
 })();

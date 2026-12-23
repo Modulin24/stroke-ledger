@@ -21,6 +21,9 @@ for c in src['courses']:
         ring = [[round(p[0], 6), round(p[1], 6)] for p in (h.get('g') or []) if ok(p)]
         if len(ring) < 3: continue
         holes[i] = {'t': [round(v, 6) for v in h['t']] if ok(h.get('t')) else None, 'g': ring}; n += 1
+        haz = [{'k': z['k'], 'p': [[round(p[0], 6), round(p[1], 6)] for p in z.get('p', []) if ok(p)]} for z in (h.get('h') or []) if z.get('k') in list('wotsf')]
+        haz = [z for z in haz if len(z['p']) >= 3]          # outlines of water, out of bounds, trees, sand and fairway
+        if haz: holes[i]['h'] = haz
     g['holes'] = holes
     if ok(c.get('loc')) and not g.get('loc'): g['loc'] = c['loc']
     print(f"{c.get('name')}: {n} holes taken, {sum(1 for h in holes if h)} of {len(holes)} now built in")

@@ -245,9 +245,29 @@ function sgBars(sg, scale, unit) {
   }).join('') + `</div>`;
 }
 
+/* ---------- rounds that count for a handicap: no club or aim advice while they are being played ---------- */
+/* Rule 4.3a lets a golfer use distances, notes and advice prepared before the round. It does not allow a device to recommend a club or a line of play
+   from where the ball lies, and the USGA counts advice on a screen the player can readily see as used. So in such a round the app shows distances and the
+   hole plans, and keeps its club suggestion, the Aim tool and today's measured club distances to itself until the round is over. */
+const POST_K = 'strokeLedger.post';
+const POST_SEG = [['1', 'Counts for handicap'], ['0', "Doesn't count"]];
+const POST_ON = 'You get distances and your hole plans, but no club or aim advice until the round is over: the Rules of Golf do not allow it (Rule 4.3a).';
+const POST_OFF = 'The app suggests a club and the Aim tool is on. Do not post a score played with them.';
+const postPref = () => { try { return localStorage.getItem(POST_K) !== '0'; } catch (e) { return true; } };          // the kind of round chosen last on this device
+/** True for a round that counts and is being played today. A round from another day, an example and practice mode are free to show everything. */
+const liveRound = r => !!r && !practice && !r.example && !isCardRound(r) && r.post !== false && !r.over && r.date === today() && (r.holes || []).some(h => !h.done);
+/** The round that keeps aim advice off elsewhere in the app: one that counts, with shots in it, not finished. */
+const roundOn = () => Object.values(S.rounds).find(r => liveRound(r) && hasPlay(r)) || null;
+function postRow(r) {
+  if (practice || r.example || isCardRound(r) || r.over || r.date !== today() || !r.holes.some(h => !h.done)) return '';
+  const on = r.post !== false;
+  return `<div class="btnrow" id="postRow"><span class="lbl">This round</span>${seg('roundPost', on ? '1' : '0', POST_SEG)}</div><p class="sub">${on ? POST_ON : POST_OFF}</p>`;
+}
+
 /* ---------- Rounds ---------- */
 /** The date a new round starts with: today, moving on with the day if the app stays open overnight, unless the golfer typed another date. */
 function roundDate(nr) { const t = today(); if (!nr.date || (nr.auto && nr.date === nr.auto && nr.auto !== t)) { nr.date = t; nr.auto = t; } return nr.date; }
+const nrPost = () => S.ui.nr.post == null ? postPref() : S.ui.nr.post;
 function vRounds() { const r = S.ui.roundId && S.rounds[S.ui.roundId]; return r ? (isCardRound(r) ? vCardRound(r) : vRound(r)) : vRoundList(); }
 function vRoundList() {
   const cs = S.courses.list, rs = allRounds().reverse(), nr = S.ui.nr;
@@ -268,7 +288,9 @@ function vRoundList() {
       <label class="f">Tees<select id="nr-t1" data-ch="nr" data-k="t1">${c1.tees.map(t => opt(t.name, t.name, nr.t1)).join('')}</select></label>
       <label class="f">Second nine<select id="nr-c2" data-ch="nr" data-k="c2">${opt('', 'None', nr.c2)}${cs.map(c => opt(c.id, `${c.name} (${c.holes.length})`, nr.c2)).join('')}</select></label>
       ${c2 ? `<label class="f">Tees<select id="nr-t2" data-ch="nr" data-k="t2">${c2.tees.map(t => opt(t.name, t.name, nr.t2)).join('')}</select></label>` : ''}
-    </div><div class="btnrow"><button class="btn flag" type="submit">Start round</button></div></form>`;
+    </div>${practice ? '' : `<div class="btnrow"><span class="lbl">This round</span>${seg('nrPost', nrPost() ? '1' : '0', POST_SEG)}</div>
+    <p class="sub" id="nrPostNote">${nrPost() ? POST_ON : POST_OFF}</p>`}
+    <div class="btnrow"><button class="btn flag" type="submit">Start round</button></div></form>`;
   }
   h += `<div class="btnrow"><h2 class="h2">Rounds</h2><span class="grow"></span><button class="btn ghost sm" data-act="go" data-view="setup">${CARD ? 'Import scorecards' : 'Import from TheGrint'}</button></div>`;
   if (!rs.length) h += `<p class="empty">No rounds yet. Start one above, then log each shot: the club, where the ball finished and how far it has left.</p>`;
@@ -276,7 +298,7 @@ function vRoundList() {
     const a = E.analyzeRound(r, base(), opts());
     return `<button class="rcard" data-act="openRound" data-id="${esc(r.id)}">
       <span class="rc-date">${dateLabel(r.date)}</span>
-      <span class="rc-name">${esc(roundName(r))}${r.example ? ' <em class="tag">Example</em>' : ''}${isCardRound(r) ? ` <em class="tag alt">${r.src === 'card' ? 'Scorecard' : 'TheGrint'}</em>` : ''}<small>${a.done ? `${toPar(a.score - a.par)} through ${a.done} hole${a.done > 1 ? 's' : ''}` : 'Not started'}</small></span>
+      <span class="rc-name">${esc(roundName(r))}${r.example ? ' <em class="tag">Example</em>' : ''}${isCardRound(r) ? ` <em class="tag alt">${r.src === 'card' ? 'Scorecard' : 'TheGrint'}</em>` : ''}${r.post === false && !r.example && !isCardRound(r) ? ' <em class="tag alt">Not for handicap</em>' : ''}<small>${a.done ? `${toPar(a.score - a.par)} through ${a.done} hole${a.done > 1 ? 's' : ''}` : 'Not started'}</small></span>
       <span class="rc-score num">${a.done ? a.score : '–'}</span>${sgChip(a.done && a.all.n ? a.all.sg : null)}</button>`;
   }).join('') + `</div><p class="sub">The chip on each round is total strokes gained against the ${esc(E.BASES[base()])} benchmark.</p>`;
   return h;
@@ -297,16 +319,21 @@ function normRound(r) {
   return r;
 }
 /** The club the shot pad starts on. On the green, the putter. From the tee, the hole plan's club, else the longest club on a par 4 or 5.
-    Inside the around-the-green distance, the club used most often from there before. Otherwise the club whose carry is nearest the distance. */
+    Inside the around-the-green distance, the club used most often from there before. Otherwise the club whose total is nearest the distance: the
+    total is where the ball finishes. In a round that counts only the putter and the plan's club are given before the shot (see liveRound); with
+    played set the shot has been hit, and the same choice is a guess at what it was hit with. */
+const reachOf = k => +k.total || +k.carry;
+const nearestClub = (bag, d) => bag.slice().sort((p, q) => Math.abs(reachOf(p) - d) - Math.abs(reachOf(q) - d))[0];
 const offDeck = bag => { const b = bag.filter(k => k.id !== 'D' && !/driver/i.test(k.name)); return b.length ? b : bag; };          // the clubs for a shot that is not from a tee
-function suggestClub(h, st, d0) {
+function suggestClub(r, h, st, d0, played) {
   const put = putterId();
   if (st.lie === 'grn') return put;
   if (st.lie === 'rec') return '';                       // a recovery shot is anyone's guess
   const full = S.settings.bag.filter(k => +k.carry > 0 && k.id !== put); if (!full.length) return '';
-  const x = holeDef(h), plan = (x && x.plan) || {}, first = st.lie === 'tee', reach = k => +k.total || +k.carry;
+  const x = holeDef(h), plan = (x && x.plan) || {}, first = st.lie === 'tee';
   if (first && plan.club && full.some(k => k.id === plan.club)) return plan.club;
-  if (first && h.par >= 4) return full.slice().sort((p, q) => reach(q) - reach(p))[0].id;
+  if (!played && liveRound(r)) return '';
+  if (first && h.par >= 4) return full.slice().sort((p, q) => reachOf(q) - reachOf(p))[0].id;
   const d = first && pf(d0) > 0 ? pf(d0) : +st.d; if (!(d > 0)) return '';
   const arg = opts().argYards;
   if (!first && d <= arg) {
@@ -315,20 +342,22 @@ function suggestClub(h, st, d0) {
     const top = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
     return top || full.slice().sort((p, q) => +p.carry - +q.carry)[0].id;
   }
-  return (first ? full : offDeck(full)).slice().sort((p, q) => Math.abs(+p.carry - d) - Math.abs(+q.carry - d))[0].id;
+  return nearestClub(first ? full : offDeck(full), d).id;
 }
 function padFor(r, hi) {
   const h = r.holes[hi], n = h.shots.length, key = `${r.id}:${hi}:${n}`;
   if (S.ui.pad && S.ui.pad.key === key) return S.ui.pad;
   const st = startPos(h);
   const lie = st.lie === 'grn' ? 'grn' : (st.lie === 'tee' && h.par >= 4) ? 'fwy' : st.d <= 260 ? 'grn' : 'fwy';
-  const c = suggestClub(h, st, st.d);
+  const c = suggestClub(r, h, st, st.d);
   return (S.ui.pad = { key, lie, d:'', d0:String(st.d || ''), c, cAuto: !!c, m:'', p:0, err:'' });
 }
+/** The shot has been played (its ball is marked, or where it finished is tapped): in a round that counts the club is now a note about the past, so the app may guess it. */
+function guessClub(r, h, p) { if (!p.c && !p.own && liveRound(r)) { p.c = suggestClub(r, h, startPos(h), p.d0, true); p.cAuto = p.after = !!p.c; } }
 /** A par 3 whose yardage changed (tee or flag moved): pick the club again, unless the golfer already chose one. */
-function resuggest(h, p) { if (p && p.cAuto && !h.shots.length) { p.c = suggestClub(h, startPos(h), p.d0); p.cAuto = !!p.c; } }
+function resuggest(h, p) { if (p && p.cAuto && !p.after && !h.shots.length) { p.c = suggestClub(curRound(), h, startPos(h), p.d0); p.cAuto = !!p.c; } }
 /** Where the aim was, if the aim tool is on for this shot: kept with the shot so the GPS can later measure how far off line it finished. */
-function aimNow(h) { const r = curRound(), geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
+function aimNow(h) { const r = curRound(); if (liveRound(r)) return null; const geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
 function mkShot(h, p) {
   const st = startPos(h), d0 = h.shots.length ? st.d : (pf(p.d0) > 0 ? pf(p.d0) : st.d);
   const s = { lie:st.lie, d:d0, c:p.c || '' };
@@ -399,17 +428,17 @@ function vRound(r) {
   }
   out += `</section>`;
   if (!ha.done) {
-    const p = padFor(r, hi), st = startPos(h);
+    const p = padFor(r, hi), st = startPos(h), live = liveRound(r);
     out += `<form class="card pad" data-sub="addShot"><div class="padhead"><span class="lbl">Shot ${n + 1}</span><b>${n ? `From ${FROM[st.lie]}, ${dist(st.d)} ${st.lie === 'grn' ? 'feet' : 'yards'} out` : 'From the tee'}</b></div>${markRow(h, p, n)}
       ${n ? '' : `<label class="f inline">Hole plays<input id="pad-d0" type="text" inputmode="numeric" autocomplete="off" data-in="padD0" data-ch="padD0" value="${esc(p.d0)}"><span>yards today</span></label>`}
-      <div class="chips"><span class="lbl">Club</span>${p.cAuto && p.c && st.lie !== 'grn' ? `<em class="tag alt" id="clubSugg">Suggested</em>` : ''}${clubChips('padClub', p.c)}</div>
+      <div class="chips"><span class="lbl">Club</span>${p.cAuto && p.c && st.lie !== 'grn' ? `<em class="tag alt" id="clubSugg">${!live ? 'Suggested' : p.after ? 'Guess' : 'Your plan'}</em>` : ''}${clubChips('padClub', p.c)}</div>
       <div class="chips"><span class="lbl">Where did it finish?</span>${lieChips('padLie', p.lie, '', ['fwy','rgh','snd','rec','grn'])}</div>
       <label class="dist"><input id="pad-d" type="text" inputmode="decimal" autocomplete="off" data-in="padD" value="${esc(p.d)}" placeholder="0" aria-label="Distance left to the hole"><span>${p.lie === 'grn' ? 'feet' : 'yards'} left to the hole</span></label>
       ${p.err ? `<p class="err" role="alert">${esc(p.err)}</p>` : ''}
       <div class="pad-last"><span class="lbl">Missed</span>${missChips('padMiss', p.m)}<span class="lbl">Penalty</span>${seg('padPen', String(p.p || 0), [['0','None'],['1','+1'],['2','+2']])}</div>
       <div class="btnrow"><button class="btn" type="submit">Save shot</button><button class="btn flag" type="button" data-act="holed">Holed it</button>${st.lie === 'grn' ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}<span class="grow"></span><button class="btn ghost sm" type="button" data-act="rehit">OB or lost: re-hit</button>${n ? `<button class="btn ghost sm" type="button" data-act="undoShot">Undo last shot</button>` : ''}</div>
       ${st.lie === 'grn' ? `<p class="sub">2 putts and 3 putts finish the hole from here. Type the next putt's length first if you know it. Left blank, the app scores your putting from this putt's length and the number of putts.</p>` : ''}
-      <p class="sub">${st.lie === 'grn' ? '' : p.cAuto && p.c ? 'The club is picked for you from the hole plan or the distance: tap another if you hit something else. ' : 'Pick the club you hit. '}Say where the ball finished and how far it has left. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p></form>`;
+      <p class="sub">${st.lie === 'grn' ? '' : !(p.cAuto && p.c) ? 'Pick the club you hit. ' : !live ? 'The club is picked for you from the hole plan or the distance: tap another if you hit something else. ' : p.after ? 'The club is a guess from the distance you had: tap the one you hit. ' : 'The club is from your plan for this hole: tap another if you hit something else. '}Say where the ball finished and how far it has left. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p></form>`;
   }
   if (mapped && !ha.done && n) out += `<section class="card"><h3 class="h3">Shots on this hole</h3>${list}</section>`;
   if (anySg) {
@@ -421,6 +450,7 @@ function vRound(r) {
   }
   const top5 = bestOf(shotsOf(r, a), 5);
   if (top5.length) out += `<section class="card"><h3 class="h3">${top5.length === 5 ? 'Best 5 shots of the round' : 'Best shots of the round so far'}</h3>${shotRows(top5, false)}<p class="sub">Ranked by strokes gained against the ${esc(E.BASES[base()])} benchmark. Tap a shot to go to its hole.</p></section>`;
+  { const row = postRow(r); if (row) out += `<section class="card">${row}</section>`; }
   if (mapped) out += `<section class="card"><div class="btnrow"><span class="lbl">GPS updates</span>${seg('gpsMode', SLMap.gps.mode, [['live','Live'],['tap','Battery saver']])}</div><p class="sub">${SLMap.gps.mode === 'tap' ? 'Battery saver: the GPS wakes only when you tap Mark ball here, Me or the GPS button on the photo.' : 'Live: the GPS follows you while the photo is on screen. Battery saver uses less power.'}</p></section>`;
   out += `<section class="card"><label class="f">Round notes<textarea id="r-notes" data-ch="roundNotes">${esc(r.notes || '')}</textarea></label>
     <div class="btnrow">${S.ui.confirm === 'delRound' ? `<span>Delete this round for good?</span><button class="btn sm danger ghost" data-act="delRound">Delete</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn sm ghost danger" data-act="ask" data-v="delRound">Delete round</button>`}</div></section>`;
@@ -744,6 +774,16 @@ function cardSplit(G) {
     <div class="refrow"><b>Putting</b><span>${num(p, 1)}</span><p>putts per 18: ${likeHcp(p, b => E.TYPICAL[b].putts)}. Putts also count what the approach or chip before them left.</p></div></div>
     <p class="sub">From score and putts on ${G.puttN} holes. Regulation is par minus 2 strokes to reach the green.</p>`;
 }
+/** Where the strokes go: only what luck alone does not explain is named. all = [{ t: what the shots were, r: their row }]. */
+function standOut(all, holes) {
+  const js = all.filter(x => x.r.n).map(x => ({ t:x.t, r:x.r, j:E.standing(x.r, holes) })).sort((a, b) => a.r.per18 - b.r.per18);
+  const leaks = js.filter(x => x.j.sure && x.r.per18 < -0.1).slice(0, 3), strong = js.filter(x => x.j.sure && x.r.per18 > 0.1).slice(-2).reverse();
+  const card = (x, c) => `<div class="leak ${c}"><b>${esc(x.t)}</b><span>${fmt(x.r.per18)} per 18 holes, most likely between ${fmt(x.j.lo)} and ${fmt(x.j.hi)}. ${x.r.n} shots.</span></div>`;
+  const next = leaks.length ? null : js.find(x => x.r.n >= 5 && x.r.per18 < -0.1);
+  return `<section class="card" id="standOut"><h2 class="h2">Where the strokes go</h2>${leaks.length || strong.length ? `<div class="leaks">${leaks.map(x => card(x, 'l')).join('')}${strong.map(x => card(x, 'g')).join('')}</div>` : ''}
+    ${leaks.length ? '' : `<p>No weak spot stands out from luck yet, over ${holes} shot-logged hole${holes === 1 ? '' : 's'}.${next ? ` Costing the most so far: ${esc(next.t.charAt(0).toLowerCase() + next.t.slice(1))}, ${fmt(next.r.per18)} per 18 holes over ${next.r.n} shots. That could still be luck${next.j.need < 400 ? `: about ${next.j.need} more shots like these would settle it` : ''}.` : ''}</p>`}
+    <p class="sub">A part of your game is named here once it has ${E.SURE.n} shots or more and its average is clearly outside what luck gives. Red edge: it costs you strokes. Blue edge: it gains them.</p></section>`;
+}
 function vStats() {
   let rs = statRounds();
   const played = rs.filter(hasPlay), onlyEx = played.length && played.every(r => r.example);
@@ -765,9 +805,7 @@ function vStats() {
   bk.app.forEach(r => all.push({ t:`Approach from ${r.label} yds`, r }));
   bk.arg.forEach(r => all.push({ t:`Around the green from ${r.label.toLowerCase()}`, r }));
   bk.putt.forEach(r => all.push({ t:`Putts from ${r.label} ft`, r }));
-  const ok = all.filter(x => x.r.n >= 2).sort((a, b) => a.r.per18 - b.r.per18);
-  const leaks = ok.filter(x => x.r.per18 < -0.05).slice(0, 3), strong = ok.filter(x => x.r.per18 > 0.05).slice(-2).reverse();
-  if (leaks.length || strong.length) h += `<section class="card"><h2 class="h2">Where the strokes go</h2><div class="leaks">${leaks.map(x => `<div class="leak l"><b>${esc(x.t)}</b><span>${fmt(x.r.per18)} per 18 holes. ${fmt(x.r.per)} per shot over ${x.r.n} shots.</span></div>`).join('')}${strong.map(x => `<div class="leak g"><b>${esc(x.t)}</b><span>${fmt(x.r.per18)} per 18 holes. ${fmt(x.r.per)} per shot over ${x.r.n} shots.</span></div>`).join('')}</div><p class="sub">From shot-logged rounds. Red-edged cards cost the most strokes per round; blue-edged cards gain the most. Buckets with fewer than 2 shots are left out.</p></section>`;
+  if (all.some(x => x.r.n)) h += standOut(all, G.shot);
   const tk = S.ui.trend;
   const items = G.rounds.filter(x => tk === 'tot' ? x.a.all.n : x.a.shot).map(x => {
     const v = tk === 'tot' ? x.a.all.sg / x.a.all.n * 18 : x.a.sg[tk] / x.a.shot * 18;
@@ -887,7 +925,9 @@ function teeSvg(res, p) {
   return s + `</svg>`;
 }
 function greenSvg(p, res) {
-  const m = 14, k = 8, W = (p.gw + 2 * m) * k, H = (p.gd + 2 * m) * k, X = x => (x + m) * k, Y = y => (p.gd + m - y) * k;
+  const ring = SLMap.RING, bx = res.best.ax, by = res.best.ay, far = ring[1];
+  const m = Math.min(34, Math.max(14, Math.ceil(2 + Math.max(p.sx * far - bx, bx + p.sx * far - p.gw, p.sy * far - by, by + p.sy * far - p.gd)))), k = 8;          // room for the outer ring
+  const W = (p.gw + 2 * m) * k, H = (p.gd + 2 * m) * k, X = x => (x + m) * k, Y = y => (p.gd + m - y) * k;
   const gx0 = X(0), gx1 = X(p.gw), gy0 = Y(p.gd), gy1 = Y(0), b = res.best, q = 3 * k;   // q: run each band in under the green's rounded corners
   let s = `<svg class="gsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Green with the flag, the suggested aim point and your shot pattern">
     <polygon class="f-${p.left}" points="0,0 ${gx0 + q},${gy0 + q} ${gx0 + q},${gy1 - q} 0,${H}"/><polygon class="f-${p.right}" points="${W},0 ${gx1 - q},${gy0 + q} ${gx1 - q},${gy1 - q} ${W},${H}"/>
@@ -895,12 +935,16 @@ function greenSvg(p, res) {
     <rect class="f-grn" x="${gx0}" y="${gy0}" width="${p.gw * k}" height="${p.gd * k}" rx="${3 * k}" stroke="var(--surface)" stroke-width="2"/>
     <text class="halo" x="${W / 2}" y="16" text-anchor="middle">Long: ${ZT[p.long]}</text><text class="halo" x="${W / 2}" y="${H - 7}" text-anchor="middle">Short: ${ZT[p.short]}</text>
     <text class="halo" x="6" y="${H / 2}">${ZT[p.left]}</text><text class="halo" x="${W - 6}" y="${H / 2}" text-anchor="end">${ZT[p.right]}</text>`;
-  [2, 1].forEach(z => { s += `<ellipse cx="${X(b.ax)}" cy="${Y(b.ay)}" rx="${p.sx * z * k}" ry="${p.sy * z * k}" fill="none" stroke="var(--ink)" stroke-width="${z === 1 ? 1.5 : 1}" stroke-dasharray="${z === 1 ? '' : '5 4'}" opacity="${z === 1 ? .9 : .6}"/>`; });
+  [2, 1].forEach(z => { s += `<ellipse cx="${X(b.ax)}" cy="${Y(b.ay)}" rx="${p.sx * ring[z - 1] * k}" ry="${p.sy * ring[z - 1] * k}" fill="none" stroke="var(--ink)" stroke-width="${z === 1 ? 1.5 : 1}" stroke-dasharray="${z === 1 ? '' : '5 4'}" opacity="${z === 1 ? .9 : .6}"/>`; });
   s += `<g stroke="var(--ink)" stroke-width="2" fill="none"><circle cx="${X(b.ax)}" cy="${Y(b.ay)}" r="7"/><path d="M${X(b.ax) - 12} ${Y(b.ay)}h24M${X(b.ax)} ${Y(b.ay) - 12}v24"/></g>
     <g><path d="M${X(p.px)} ${Y(p.py)}v-26" stroke="var(--ink)" stroke-width="2"/><path d="M${X(p.px) + 1} ${Y(p.py) - 26}l15 5-15 6z" fill="var(--flag)" stroke="var(--ink)" stroke-width="1"/><circle cx="${X(p.px)}" cy="${Y(p.py)}" r="3" fill="var(--ink)"/></g>`;
   return s + `</svg>`;
 }
 function vAim() {
+  const on = roundOn();
+  if (on) return `<section class="card" id="aimOff"><h2 class="h2">Aim point</h2><p>Aim advice is off: your round at ${esc(roundName(on))} counts for your handicap and is not finished. The Rules of Golf do not allow a device to recommend a club or a line of play during it (Rule 4.3a).</p>
+    <p class="sub">The plans you saved before the round are fine to use: they show at the top of each hole.</p>
+    <div class="btnrow"><button class="btn sm" data-act="roundOver">That round is over</button><button class="btn sm ghost" data-act="roundFree">It doesn't count for my handicap</button></div></section>`;
   const cs = S.courses.list, ac = courseById(S.ui.aimCourse), mode = S.ui.aimMode, b = base();
   let h = `<section class="card"><div class="btnrow"><h2 class="h2">Aim point</h2><span class="grow"></span>${seg('aimMode', mode, [['tee','Tee shot'],['ap','Approach']])}</div>
     <p class="sub">Finds the aim that costs the fewest strokes across your whole shot pattern, not just your best shot.</p>
@@ -932,9 +976,9 @@ function vAim() {
   }
   const a = S.ui.ap, d = +a.dist || 0;
   const bag = S.settings.bag.filter(c => +c.carry > 0);
-  const auto = (a.lie === 'tee' ? bag : offDeck(bag)).slice().sort((x, y) => Math.abs(x.carry - d) - Math.abs(y.carry - d))[0];
+  const auto = nearestClub(a.lie === 'tee' ? bag : offDeck(bag), d);
   const c = club(a.club) || auto, mult = a.lie === 'rgh' ? 1.25 : a.lie === 'snd' ? 1.4 : 1;
-  const scale = c && c.carry ? Math.max(0.6, d / c.carry) : 1;
+  const scale = c && reachOf(c) ? Math.max(0.6, d / reachOf(c)) : 1;
   const p = { gw:Math.max(8, +a.gw || 0), gd:Math.max(8, +a.gd || 0), px:+a.px || 0, py:+a.py || 0, left:a.left, right:a.right, short:a.short, long:a.long,
     sx: Math.max(2, (c ? +c.lat || 10 : 10) * mult * scale), sy: Math.max(2, (c ? +c.depth || 9 : 9) * mult * scale) };
   p.px = Math.min(p.gw, Math.max(0, p.px)); p.py = Math.min(p.gd, Math.max(0, p.py));
@@ -948,13 +992,14 @@ function vAim() {
     <div class="frow">${[['left','Left of the green'],['right','Right'],['short','Short'],['long','Long']].map(([k, l]) => `<label class="f">${l}<select id="a-${k}" data-ch="ap" data-k="${k}">${ztOpts(a[k], ['fwy','rgh','snd','pen','ob'])}</select></label>`).join('')}</div></section>`;
   if (d < 20) return h + `<p class="empty">Enter the distance to the flag.</p>`;
   const res = E.approachPlan(p, b), bst = res.best, dx = bst.ax - p.px, dy = bst.ay - p.py;
-  const where = (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) ? 'straight at the flag' : [Math.abs(dx) >= 0.5 && `${Math.abs(dx)} yds ${dx < 0 ? 'left' : 'right'} of the flag`, Math.abs(dy) >= 0.5 && `${Math.abs(dy)} yds ${dy < 0 ? 'short of' : 'past'} it`].filter(Boolean).join(' and ');
+  const sideways = Math.abs(dx) >= 0.5, yd = v => `${Math.abs(v)} yd${Math.abs(v) === 1 ? '' : 's'}`;
+  const where = [sideways && `${yd(dx)} ${dx < 0 ? 'left' : 'right'} of the flag`, Math.abs(dy) >= 0.5 && `${yd(dy)} ${dy < 0 ? 'short of' : 'past'} ${sideways ? 'it' : 'the flag'}`].filter(Boolean).join(' and ') || 'straight at the flag';
   const start = E.expected(a.lie, d, b);
   h += `<div class="cols"><section class="card"><p class="reco"><b>Aim ${where}.</b> Expected ${bst.v.toFixed(2)} strokes to hole out, against ${res.pin.v.toFixed(2)} when you aim at the flag${res.pin.v - bst.v > 0.004 ? `. That saves ${(res.pin.v - bst.v).toFixed(2)} strokes per shot` : ''}.</p>
     ${tbl(['','Suggested aim','At the flag'], [['Expected strokes', bst.v.toFixed(2), res.pin.v.toFixed(2)], ['On the green', num(100 * bst.green, 0) + '%', num(100 * res.pin.green, 0) + '%'], ['In sand', num(100 * bst.sand, 0) + '%', num(100 * res.pin.sand, 0) + '%'], ['Water or OB', num(100 * bst.bad, 0) + '%', num(100 * res.pin.bad, 0) + '%']])}
     <p class="sub">Pattern used: ± ${num(p.sx, 0)} yds left-right and ± ${num(p.sy, 0)} yds long-short with ${c ? esc(c.name) : 'this club'}${mult > 1 ? `, widened ${Math.round((mult - 1) * 100)}% for the ${E.LIES[a.lie].toLowerCase()}` : ''}. The benchmark expects ${start.toFixed(2)} strokes from here.</p>
     <div class="btnrow">${ac && S.ui.aimHole ? `<button class="btn sm" data-act="savePlan" data-club="${esc(c ? c.id : '')}" data-aim="${esc(`Flag ${a.px} from left, ${a.py} on: aim ${where}`)}">Save to hole ${esc(S.ui.aimHole)} plan</button>` : ''}</div></section>
-    <section class="card"><div class="chartbox">${greenSvg(p, res)}</div><p class="sub">You are hitting from the bottom of the picture. Cross: suggested aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: nearly all of them.</p></section></div>`;
+    <section class="card"><div class="chartbox">${greenSvg(p, res)}</div><p class="sub">You are hitting from the bottom of the picture. Cross: suggested aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: 19 in 20.</p></section></div>`;
   return h;
 }
 
@@ -1159,7 +1204,7 @@ function vGuide() {
   const ref = [
     ['Where the shot finished', 'Shot pad', 'Strokes gained for that shot and the next one, the fairway and green counts, and which part of the game the next shot belongs to.'],
     ['Distance left', 'Shot pad', 'Strokes gained for that shot and the next one. Yards off the green, feet on it.'],
-    ['Club', 'Shot pad', 'Which row the shot lands in on the by-club tables in Stats, the From your rounds column and the Measured on the course table in Setup. It never changes strokes gained. The pad starts on a suggested club (the hole plan, else the distance), so change it whenever you hit something else.'],
+    ['Club', 'Shot pad', 'Which row the shot lands in on the by-club tables in Stats, the From your rounds column and the Measured on the course table in Setup. It never changes strokes gained. In a round that does not count for your handicap the pad starts on a suggested club (the hole plan, else the distance), so change it whenever you hit something else.'],
     ['Missed left, right, short, long', 'Shot pad', "The miss percentages for tee shots. It never changes strokes gained."],
     ['Penalty', 'Shot pad', "One stroke off that shot's strokes gained for each penalty stroke, plus your score and the penalty count."],
     ['Holed it', 'Shot pad', 'Ends the hole. Sets the score and scores the last shot against zero strokes left.'],
@@ -1169,7 +1214,8 @@ function vGuide() {
     ['Benchmark', 'Header', 'Every strokes-gained number. Scores, greens, fairways and putts do not change.'],
     ['Around the green starts inside', 'Setup', 'Which shots count as Approach and which as Around green.'],
     ['Tiger 5 scoring-club distance', 'Setup', 'Which bogeys count as a mistake with a scoring club in hand.'],
-    ['Bag distances and ± pattern', 'Setup', 'The club the shot pad suggests (carry) and the Aim tools (carry, total and ±). Strokes gained and the stats do not use them. Saved on this device until you change them.'],
+    ["Counts for handicap, or doesn't", 'New round, and the foot of the hole screen', 'Whether the app gives club and aim advice while you play. The Rules of Golf do not allow it in a round you post (Rule 4.3a), so there you get distances and the plans you saved before the round. After the round everything is back.'],
+    ['Bag distances and ± pattern', 'Setup', 'The club the shot pad suggests (total) and the Aim tools (total and ±). Strokes gained and the stats do not use them. Saved on this device until you change them.'],
     ['What counts as a putt', 'Shot pad', 'Only a stroke played from the green. A stroke with the putter from the fringe or anywhere else off the green is logged from Fairway or Rough: it counts as around the green, not in your putts.'],
     [CARD ? 'Imported scorecards' : 'TheGrint rounds', 'Setup', 'Totals, greens, fairways, putts, penalties, hole history, and a split into reaching the green and putting. They have no shot distances, so no finer split.']
   ];
@@ -1181,8 +1227,8 @@ function vGuide() {
 /* ---------- Setup ---------- */
 function vSetup() {
   const st = S.settings, o = opts(), G = E.aggregate(statRounds(), base(), o), px = E.clubProx(G.recs, o);
-  let h = vImport() + mapSetup() + `<section class="card" id="bagCard"><h2 class="h2">Your bag</h2><p class="sub">Your clubs and how far you hit them, in yards. Carry picks the club the shot pad suggests. The ± columns describe your shot pattern: about 2 shots in 3 finish within that many yards left or right, and long or short, of where you aimed. The aim tools use them.</p>
-    <p class="sub" id="bagSaved">Each change is saved on this device as soon as you leave the box, and stays for every round until you change it again.</p>
+  let h = vImport() + mapSetup() + `<section class="card" id="bagCard"><h2 class="h2">Your bag</h2><p class="sub">Your clubs and how far you hit them, in yards. Total is where the ball finishes: it picks the club the shot pad suggests. The ± columns describe your shot pattern, one direction at a time: about 2 shots in 3 finish within that many yards left or right of where you aimed, and 2 in 3 within that many long or short. The aim tools use them.</p>
+    <p class="sub" id="bagSaved">Each change is saved on this device as soon as you leave the box, and stays for every round until you change it again. Change a carry and the total moves with it, until you type a total yourself.</p>
     ${st.bagEstimated ? `<p class="note">These distances are estimates worked out from a 105 mph driver swing. Replace them with your simulator carries.</p>` : ''}
     ${tbl(['Club','Carry','Total','± left-right','± long-short','From your rounds',''], st.bag.map((c, i) => [`<input class="wide" id="bag-name-${i}" type="text" data-ch="bag" data-i="${i}" data-k="name" value="${esc(c.name)}" aria-label="Club name">`,
       ...['carry','total','lat','depth'].map(k => `<input id="bag-${k}-${i}" type="text" inputmode="numeric" data-ch="bag" data-i="${i}" data-k="${k}" value="${esc(c[k])}" aria-label="${k}, ${esc(c.name)}">`),
@@ -1277,16 +1323,17 @@ function mergeGeo() {
 /** The aim point and shot pattern for the shot about to be played. */
 function aimState(r, hi, geo) {
   const a = S.ui.aim, h = r.holes[hi];
+  if (liveRound(r)) return null;
   if (!a || !a.on || a.key !== `${r.id}:${hi}:${h.shots.length}` || h.done || !SLMap.ok(a.from)) return null;
   const x = holeDef(h), plan = (x && x.plan) || {}, pin = pinOf(h, geo), c = SLMap.centroid(geo.g), from = a.from, toPin = SLMap.dist(from, pin);
   const lie = h.shots.length ? startPos(h).lie : 'tee', teeShot = lie === 'tee' && h.par >= 4;
   const bag = S.settings.bag.filter(k => +k.carry > 0); if (!bag.length) return null;
-  const reach = k => +k.total || +k.carry;
-  const auto = teeShot ? (bag.find(k => k.id === plan.club) || bag.slice().sort((p, q) => reach(q) - reach(p))[0]) : (lie === 'tee' ? bag : offDeck(bag)).slice().sort((p, q) => Math.abs(p.carry - toPin) - Math.abs(q.carry - toPin))[0];
+  const reach = reachOf;
+  const auto = teeShot ? (bag.find(k => k.id === plan.club) || bag.slice().sort((p, q) => reach(q) - reach(p))[0]) : nearestClub(lie === 'tee' ? bag : offDeck(bag), toPin);
   const k = bag.find(q => q.id === a.club) || auto, mult = lie === 'rgh' ? 1.25 : lie === 'snd' ? 1.4 : lie === 'rec' ? 1.5 : 1;
   const inReach = reach(k) >= toPin - 12, b = base();
   const cost = (on, d) => on ? E.expected('grn', Math.max(1, d * 3), b) : E.expected('rgh', Math.max(1, d), b);
-  const size = pt => { const s = Math.max(0.6, SLMap.dist(from, pt) / (+k.carry || 1)); return [Math.max(2, (+k.lat || 10) * mult * s), Math.max(2, (+k.depth || 9) * mult * s)]; };
+  const size = pt => { const s = Math.max(0.6, SLMap.dist(from, pt) / (reach(k) || 1)); return [Math.max(2, (+k.lat || 10) * mult * s), Math.max(2, (+k.depth || 9) * mult * s)]; };
   let pt = SLMap.ok(a.pt) ? a.pt : null, res = null;
   if (inReach) {
     const [sx, sy] = size(pin);
@@ -1304,7 +1351,7 @@ function aimBar(a) {
   return `<div class="aimbar"><p class="reco">${t}</p>
     <div class="btnrow"><label class="f inline">Club<select id="aim-club" data-ch="aimClub">${bag.map(k => opt(k.id, k.name + (k.id === a.auto.id ? ' (suggested)' : ''), a.club.id)).join('')}</select></label>
     ${a.moved ? `<button type="button" class="btn ghost sm" data-act="aimBest">${a.inReach ? 'Best spot' : 'Reset aim'}</button>` : ''}${a.teeShot ? `<button type="button" class="btn ghost sm" data-act="aimSave">Save as this hole's plan</button>` : ''}</div>
-    <p class="sub" id="mapNote">Drag the cross, or tap the photo, to move the aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: nearly all of them. Turn Aim off to mark the ball.</p></div>`;
+    <p class="sub" id="mapNote">Drag the cross, or tap the photo, to move the aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: 19 in 20. Turn Aim off to mark the ball.</p></div>`;
 }
 function playModel(r, hi) {
   const h = r.holes[hi], x = holeDef(h), geo = geoOf(x); if (!geo) return null;
@@ -1323,7 +1370,7 @@ function mapPanel(r, hi) {
   if (!geo) return `<div class="note maphint"><span>Hole ${h.n} is not on the map yet. Mark its tee and green once to get distances and shot pins.</span><button type="button" class="btn ghost sm" data-act="mapEd" data-cid="${esc(h.cid)}" data-n="${h.n}" data-back="1">Map this hole</button></div>`;
   const a = aimState(r, hi, geo);
   return `<div class="fcb" id="fcb"></div><div class="mapwrap"><div class="mapslot" id="mapSlot"></div>
-    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : ''}`;
+    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done || liveRound(r) ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : ''}`;
 }
 /** The numbers that move as you walk: written straight into the page on every GPS fix, without redrawing the screen. */
 function liveMap() {
@@ -1336,10 +1383,14 @@ function liveMap() {
   const c = SLMap.centroid(geo.g), near = fx && SLMap.dist(fx.ll, c) < 900, p = S.ui.pad;
   const from = near ? fx.ll : (!h.done && p && p.g) || (h.done ? null : spotOf(h, geo));
   if (!from) { box.innerHTML = ''; return; }
-  const d = SLMap.fcb(from, geo.g), src = near ? 'from you' : (!h.done && p && p.g) ? 'from the pin' : h.shots.length ? 'from the ball' : 'from the tee';
+  const age = near ? Math.floor((Date.now() - fx.t) / 10000) * 10 : 0;
+  const d = SLMap.fcb(from, geo.g), src = near ? (age ? `from you, ${age} s ago` : 'from you') : (!h.done && p && p.g) ? 'from the pin' : h.shots.length ? 'from the ball' : 'from the tee';
   const cell = (l, v, cls) => `<span class="${cls || ''}"><i>${l}</i><b class="num">${v == null ? '–' : yds(v)}</b></span>`;
   box.innerHTML = `<div class="nums">${d.inside ? `<span class="on"><b>On the green</b></span>` : cell('Front', d.f) + cell('Centre', d.c, 'c') + cell('Back', d.b)}${h.pin && !d.inside ? cell('Flag', SLMap.dist(from, pinOf(h, geo)), 'fl') : ''}</div><em>${src}</em>`;
 }
+const ageOf = fx => { const s = Math.round((Date.now() - fx.t) / 1000); return s >= 4 ? s : 0; };          // seconds, or 0 for a position that is as good as now
+/** Battery saver: one position shows for a minute. The distances say how old it is, so a walk in between is not mistaken for standing still. */
+function tapTick() { clearInterval(timers.fix); timers.fix = setInterval(() => { if (SLMap.gps.mode !== 'tap' || !SLMap.fresh()) clearInterval(timers.fix); liveMap(); }, 5000); }
 /** Drop the pin for where the ball finished and fill in what the map can tell: the distance left, and whether it is on the green. */
 function setBall(ll) {
   const r = curRound(), h = curHole(); if (!r || !h || h.done) return;
@@ -1348,6 +1399,7 @@ function setBall(ll) {
   const d = SLMap.dist(ll, pinOf(h, geo));
   if (SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }
   else { if (p.lie === 'grn') p.lie = 'fwy'; p.d = String(Math.max(1, Math.round(d))); p.gft = 0; }
+  guessClub(r, h, p);
   render();
 }
 /** Today's tee for this hole, in this round only: where the drive is measured from. On a par 3 it also sets what the hole plays. */
@@ -1456,7 +1508,7 @@ function measuredClubs() {
   if (!MAPS) return {};
   const o = opts(), raw = {}, add = (c, k, v) => { const m = raw[c] || (raw[c] = { d:[], lat:[], dep:[], td:[] }); m[k].push(v); };
   Object.values(S.rounds).forEach(r => {
-    if (r.example) return;
+    if (r.example || liveRound(r)) return;          // club distances worked out from the round being played are advice too: they join when it is over
     (r.holes || []).forEach(h => {
       const x = holeDef(h), geo = geoOf(x); if (!geo || !(h.shots || []).length) return;
       const pin = pinOf(h, geo), cen = SLMap.centroid(geo.g), plan = (x && x.plan) || {};
@@ -1535,7 +1587,7 @@ function mapGuide() {
   return `<section class="card"><h2 class="h2">The map</h2>
     <ol class="how"><li><b>Map a hole once.</b> In Courses, open a course and tap Map the holes. Tap the tee box, then tap 6 to 10 points around the edge of the green. Two minutes a hole.</li>
     <li><b>Read your distance.</b> In a round, the photo shows front, centre and back of the green from where you stand. Drag the flag to today's pin and a fourth number appears. If the tees have moved, drag the T as well. Both changes last for that round only.</li>
-    <li><b>Pick an aim.</b> Tap Aim to draw your shot pattern for the club. Drag the cross until the rings sit clear of trouble. Inside reach of the green, the app starts you on the spot with the lowest expected score.</li>
+    <li><b>Pick an aim, in a round that does not count for your handicap.</b> Tap Aim to draw your shot pattern for the club. Drag the cross until the rings sit clear of trouble. Inside reach of the green, the app starts you on the spot with the lowest expected score.</li>
     <li><b>Mark each shot.</b> Walk to the ball and tap Mark ball here. The distance left fills in by itself. Pick the club and the lie, then Save shot. On the green, type the feet.</li>
     <li><b>Entering a round afterwards?</b> Tap the photo where each shot finished instead.</li></ol>
     <p class="sub">GPS on a phone is good to about 5 yards in the open and worse under trees. Putts are too short for it, which is why the green asks for feet.</p>
@@ -1657,17 +1709,22 @@ function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confi
 const ACT = {
   go: el => go(el.dataset.view),
   openRound: el => { S.ui.bkOk = ''; S.ui.roundId = el.dataset.id; const r = curRound(); const i = r.holes.findIndex(h => !h.done); S.ui.hole = i < 0 ? 0 : i; S.ui.pad = null; S.ui.editShot = null; render(); window.scrollTo(0, 0); },
+  nrPost: el => { S.ui.nr.post = el.dataset.v === '1'; try { localStorage.setItem(POST_K, el.dataset.v); } catch (e) { /* not kept: asked again next time */ } render(); },
+  roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); },
+  roundOver: () => { const r = roundOn(); if (r) { r.over = 1; touchRound(r.id); } render(); },
+  roundFree: () => { const r = roundOn(); if (r) { r.post = false; S.ui.pad = null; touchRound(r.id); } render(); },
   closeRound: () => { S.ui.roundId = null; S.ui.confirm = null; render(); window.scrollTo(0, 0); },
   hole: el => { const r = curRound(), i = +el.dataset.i; if (!r || i < 0 || i >= r.holes.length) return; S.ui.hole = i; S.ui.pad = null; S.ui.editShot = null; render(); },
   padLie: el => {
     const p = S.ui.pad; if (!p) return; const was = p.lie; p.lie = el.dataset.v; p.err = '';
+    guessClub(curRound(), curHole(), p);
     if (p.g && (was === 'grn') !== (p.lie === 'grn')) { const h = curHole(), geo = geoOf(holeDef(h)); p.d = p.lie === 'grn' || !geo ? '' : String(Math.max(1, Math.round(SLMap.dist(p.g, pinOf(h, geo))))); }
     render();
   },
   padClub: el => {                        // tapping the suggested club confirms it; tapping a club you picked yourself clears it
     const p = S.ui.pad; if (!p) return; const v = el.dataset.v;
     if (!(p.cAuto && p.c === v)) p.c = p.c === v ? '' : v;
-    p.cAuto = false; render();
+    p.cAuto = false; p.own = 1; render();
   },
   putts: el => {                          // finish the hole with 2 or 3 putts from here; a putt without a typed length is kept with no length
     const h = curHole(), p = S.ui.pad, k = +el.dataset.v; if (!h || !p || !(k >= 2) || h.done) return;
@@ -1733,7 +1790,7 @@ const ACT = {
     if (r === 'saved' || r === 'shared') { S.ui.bkOk = msg.textContent || 'Backup saved.'; render(); }
   },
   nagLater: () => { S.ui.bkLater = true; render(); },
-  finishRound: () => { S.ui.roundId = null; S.ui.confirm = null; S.ui.bkLater = false; S.ui.bkOk = ''; render(); window.scrollTo(0, 0); },
+  finishRound: () => { const r = curRound(); if (r && !r.over && r.date === today() && !practice) { r.over = 1; touchRound(r.id); } S.ui.roundId = null; S.ui.confirm = null; S.ui.bkLater = false; S.ui.bkOk = ''; render(); window.scrollTo(0, 0); },
   saveTemplate: () => {
     const msg = $('#tplMsg');
     try {
@@ -1844,7 +1901,7 @@ const CH = {
   tee: el => { const k = el.dataset.k; S.ui.tee[k] = (k === 'lType' || k === 'rType') ? el.value : (pf(el.value) >= 0 ? pf(el.value) : S.ui.tee[k]); render(); },
   ap: el => { const k = el.dataset.k; S.ui.ap[k] = ['lie','club','left','right','short','long'].includes(k) ? el.value : (pf(el.value) >= 0 ? pf(el.value) : S.ui.ap[k]); render(); },
   calc: el => { const k = el.dataset.k, c = S.ui.calc; if (k === 'l1') { c.holed = el.value === 'holed'; if (!c.holed) c.l1 = el.value; } else if (k === 'l0') c.l0 = el.value; else { const v = pf(el.value); if (v >= 0) c[k] = v; } render(); },
-  bag: el => { const c = S.settings.bag[+el.dataset.i], k = el.dataset.k; if (k === 'name') c.name = el.value.trim() || c.name; else { const v = pf(el.value); if (v >= 0) c[k] = v; } S.settings.bagEstimated = false; touchSettings(); render(); },
+  bag: el => { const c = S.settings.bag[+el.dataset.i], k = el.dataset.k; if (k === 'name') c.name = el.value.trim() || c.name; else { const v = pf(el.value), was = +c.carry; if (v >= 0) { c[k] = v; if (k === 'total') c.tt = 1; else if (k === 'carry' && !c.tt && was > 0 && v > 0 && +c.total > 0) c.total = Math.round(c.total * v / was); } } S.settings.bagEstimated = false; touchSettings(); render(); },
   setNum: el => { const v = pf(el.value); if (v > 0) { S.settings[el.dataset.k] = v; touchSettings(); } render(); }
 };
 const IN = {
@@ -1855,7 +1912,7 @@ const SUB = {
   newRound: () => {
     const nr = S.ui.nr, segs = [[nr.c1, nr.t1], [nr.c2, nr.t2]].filter(x => courseById(x[0]));
     if (!segs.length) return;
-    const r = { id:uid(), date:roundDate(nr), createdAt:Date.now(), updatedAt:0, notes:'', segs:[], holes:[] };
+    const r = { id:uid(), date:roundDate(nr), createdAt:Date.now(), updatedAt:0, notes:'', post:nrPost(), segs:[], holes:[] };
     segs.forEach(([cid, tn]) => {
       const c = courseById(cid), tee = c.tees.find(t => t.name === tn) || c.tees[0] || { name:'', yards:[] };
       r.segs.push({ courseId:cid, name:c.name, tee:tee.name });
@@ -1887,13 +1944,13 @@ Object.assign(ACT, {
     const bar = $('#gpsBar'); if (bar) bar.innerHTML = '<span>GPS<b>…</b></span>';
     const fx = await SLMap.locate(8000); liveMap();
     if (!fx) say(SLMap.gps.err || 'No GPS position yet. Step into the open and try again.');
-    clearTimeout(timers.fix); timers.fix = setTimeout(liveMap, 61000);
+    tapTick();
   },
   mapView: async el => {
     const v = el.dataset.v, g = SLMap.gps;
     if (v === 'me' && g.mode === 'tap') {
       if (!g.want) SLMap.gpsSet(true);
-      if (!SLMap.fresh()) { say('Getting your position…'); await SLMap.locate(8000); liveMap(); clearTimeout(timers.fix); timers.fix = setTimeout(liveMap, 61000); }
+      if (!SLMap.fresh() || Date.now() - g.fix.t > 5000) { say('Getting your position…'); await SLMap.locate(8000); liveMap(); tapTick(); }
       SLMap.view('me'); return;
     }
     if (v === 'me' && !g.want) { SLMap.gpsSet(true); liveMap(); say('Allow location when the phone asks, then tap Me again.'); return; }
@@ -1909,9 +1966,11 @@ Object.assign(ACT, {
     const far = SLMap.dist(fx.ll, SLMap.centroid(geo.g));
     if (far > 900) { say(`GPS puts you ${far > 3000 ? Math.round(far / 1760) + ' miles' : yds(far) + ' yards'} from this green. Tap the photo where the ball finished instead.`); return; }
     setBall(fx.ll);
-    if (fx.acc * SLMap.YD > 18) say(`GPS is only good to about ${yds(fx.acc * SLMap.YD)} yards right now. Drag the pin if it looks off.`);
+    const old = ageOf(fx);
+    if (old) say(`The newest GPS position is ${old} seconds old. If you have walked since, tap Mark ball here again.`);
+    else if (fx.acc * SLMap.YD > 18) say(`GPS is only good to about ${yds(fx.acc * SLMap.YD)} yards right now. Drag the pin if it looks off.`);
   },
-  clearBall: () => { const p = S.ui.pad; if (!p) return; delete p.g; p.gft = 0; p.d = ''; render(); },
+  clearBall: () => { const p = S.ui.pad; if (!p) return; delete p.g; p.gft = 0; p.d = ''; if (p.after && p.cAuto) { p.c = ''; p.cAuto = p.after = false; } render(); },
   markTee: async () => {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.shots.length) return;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
@@ -1920,7 +1979,7 @@ Object.assign(ACT, {
     if (curHole() !== h) return;
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     if (SLMap.dist(fx.ll, SLMap.centroid(geo.g)) > 900) { say('GPS puts you too far from this hole to be on its tee.'); return; }
-    const note = setTee(curRound(), h, geo, fx.ll); touchRound(S.ui.roundId); render(); say(note);
+    const note = setTee(curRound(), h, geo, fx.ll), old = ageOf(fx); touchRound(S.ui.roundId); render(); say(old ? `${note} The newest GPS position is ${old} seconds old: if you have walked since, tap it again.` : note);
   },
   resetTee: () => {
     const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || !h.tg) return;
@@ -1930,7 +1989,7 @@ Object.assign(ACT, {
     touchRound(S.ui.roundId); render();
   },
   aimToggle: () => {
-    const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done) return;
+    const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done || liveRound(r)) return;
     const key = `${r.id}:${S.ui.hole}:${h.shots.length}`, a = S.ui.aim;
     if (a && a.on && a.key === key) { S.ui.aim = null; render(); return; }
     const fx = SLMap.fresh(), near = fx && SLMap.dist(fx.ll, SLMap.centroid(geo.g)) < 900, from = near ? fx.ll : spotOf(h, geo);
@@ -1961,8 +2020,10 @@ Object.assign(ACT, {
     const fx = await SLMap.locate(8000);
     if (S.ui.mapEd !== e.ed || e.ed.n !== n0) return;
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
+    const old = ageOf(fx);
     if (el.dataset.v === 'tee') editChange(geo => { geo.t = fx.ll; }); else editChange(geo => { geo.g = SLMap.circle(fx.ll, 13, 10); });
     SLMap.view('hole');
+    if (old) say(`The newest GPS position is ${old} seconds old. If you have walked since, tap it again.`);
   },
   saveMapFile: async () => {
     const msg = $('#mapFileMsg');

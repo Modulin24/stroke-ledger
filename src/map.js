@@ -95,13 +95,19 @@ const SLMap = (() => {
   const subs = new Set();
   const tell = () => { drawMe(); subs.forEach(f => { try { f(gps); } catch (e) { /* a listener failed: keep going */ } }); };
   try { gps.want = localStorage.getItem(GK) === '1'; gps.mode = localStorage.getItem(MK) === 'tap' ? 'tap' : 'live'; } catch (e) { /* no storage */ }
+  /** When the position was measured. A phone can first hand over the last place it remembers, so the time it arrived says nothing about its age.
+      A clock that is plainly not ours (more than a year off) is not believed. */
+  const stamp = p => { const n = Date.now(), t = +p.timestamp; return t > n - 365 * 864e5 && t < n + 60000 ? Math.min(t, n) : n; };
+  function take(p) {
+    const f = { ll: r6([p.coords.latitude, p.coords.longitude]), acc: p.coords.accuracy, t: stamp(p) };
+    if (!gps.fix || f.t >= gps.fix.t) gps.fix = f;          // an older position never replaces a newer one
+    gps.err = ''; tell();
+  }
   function gpsRun() {
     if (gps.id != null || !gps.want || gps.mode === 'tap') return;
     if (!navigator.geolocation) { gps.err = 'This browser has no GPS.'; tell(); return; }
     gps.err = '';
-    gps.id = navigator.geolocation.watchPosition(p => {
-      gps.fix = { ll: r6([p.coords.latitude, p.coords.longitude]), acc: p.coords.accuracy, t: Date.now() }; gps.err = ''; tell();
-    }, e => {
+    gps.id = navigator.geolocation.watchPosition(take, e => {
       gps.err = e.code === 1 ? 'Location is blocked for this site.' : e.code === 2 ? 'No GPS signal yet.' : 'Still looking for GPS.';
       if (e.code === 1) { gpsPause(); gps.fix = null; }
       tell();
@@ -110,18 +116,29 @@ const SLMap = (() => {
   function gpsPause() { if (gps.id != null && navigator.geolocation) navigator.geolocation.clearWatch(gps.id); gps.id = null; }
   function gpsSet(on) { gps.want = !!on; try { localStorage.setItem(GK, on ? '1' : '0'); } catch (e) { /* ignore */ } if (on) gpsRun(); else { gpsPause(); gps.fix = null; gps.err = ''; } tell(); }
   function gpsMode(m) { gps.mode = m === 'tap' ? 'tap' : 'live'; try { localStorage.setItem(MK, gps.mode); } catch (e) { /* ignore */ } if (gps.mode === 'tap') gpsPause(); else if (model) gpsRun(); tell(); }
-  const fresh = () => gps.fix && Date.now() - gps.fix.t < 60000 ? gps.fix : null;
-  // Coming back to the app (phone unlocked at the next shot): restart the GPS so the first fix is a new one.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && gps.want && gps.mode !== 'tap' && model) { gpsPause(); gpsRun(); } });
-  /** A position taken now, for marking a spot. Resolves with null when the phone cannot give one in time. */
+  // Live, the GPS sends a position every second or so: one 20 seconds old means it has stalled. In battery saver a position is asked for and shows for a minute.
+  const fresh = () => gps.fix && Date.now() - gps.fix.t < (gps.mode === 'tap' ? 60000 : 20000) ? gps.fix : null;
+  // Coming back to the app (phone unlocked at the next shot): where you were is forgotten, and the GPS starts again.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (gps.fix && Date.now() - gps.fix.t > 5000) { gps.fix = null; tell(); }
+    if (gps.want && gps.mode !== 'tap' && model) { gpsPause(); gpsRun(); }
+  });
+  /** A position taken now, for marking a spot. It waits for one measured in the last seconds and is not fooled by an older one the phone sends first.
+      A phone that is standing still may send nothing new: then a position under 15 seconds old will do. Resolves with null when there is none in time. */
   function locate(ms) {
+    const young = lim => gps.fix && Date.now() - gps.fix.t < lim ? gps.fix : null;
     return new Promise(res => {
-      if (gps.fix && Date.now() - gps.fix.t < 1500) return res(gps.fix);          // anything older is where you were: five seconds is eight yards at a walk
+      if (young(1500)) return res(gps.fix);          // anything older is where you were: five seconds is eight yards at a walk
       if (!navigator.geolocation) return res(null);
-      let done = false; const fin = v => { if (!done) { done = true; res(v); } };
-      navigator.geolocation.getCurrentPosition(p => { gps.fix = { ll: r6([p.coords.latitude, p.coords.longitude]), acc: p.coords.accuracy, t: Date.now() }; gps.err = ''; tell(); fin(gps.fix); },
-        e => { gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); fin(null); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: ms });
-      setTimeout(() => fin(gps.fix && Date.now() - gps.fix.t < 15000 ? gps.fix : null), ms + 600);
+      let done = false, id = null, t1 = null, t2 = null;
+      const fin = v => { if (done) return; done = true; clearTimeout(t1); clearTimeout(t2); subs.delete(look); if (id != null) navigator.geolocation.clearWatch(id); if (!v && !gps.err) gps.err = 'No GPS position yet.'; res(v); };
+      const look = () => { const f = young(2500); if (f) fin(f); };
+      subs.add(look);                                 // whichever comes first: the GPS already running, or the request below
+      id = navigator.geolocation.watchPosition(take, e => { if (done) return; gps.err = e.code === 1 ? 'Location is blocked for this site.' : 'No GPS position yet.'; tell(); if (e.code === 1) fin(null); }, { enableHighAccuracy: true, maximumAge: 0, timeout: ms });
+      if (done) navigator.geolocation.clearWatch(id);
+      t1 = setTimeout(() => { const f = young(15000); if (f) fin(f); }, 3000);
+      t2 = setTimeout(() => fin(young(15000)), ms);
     });
   }
 
@@ -215,11 +232,13 @@ const SLMap = (() => {
     place(marker('me', 'mk-me', '<i></i>'), f && f.ll);
     setData('sl-acc', f && f.acc > 4 && f.acc < 150 ? [poly(ellipse(f.ll, 0, f.acc * YD, f.acc * YD, 40))] : []);
   }
+  // The ± figures are one direction at a time. A ring has to hold both at once, so it is drawn larger: 1.48 times holds 2 shots in 3, 2.45 times holds 19 in 20.
+  const RING = [Math.sqrt(-2 * Math.log(1 / 3)), Math.sqrt(-2 * Math.log(0.05))];
   function drawAim(a) {
     if (!a || !ok(a.pt) || !ok(a.from)) { setData('sl-aim', []); setData('sl-pat', []); return; }
     const brg = bearing(a.from, a.pt);
     setData('sl-aim', [line([a.from, a.pt])]);
-    setData('sl-pat', [poly(ellipse(a.pt, brg, a.sx * 2, a.sy * 2), { k: 2 }), poly(ellipse(a.pt, brg, a.sx, a.sy), { k: 1 })]);
+    setData('sl-pat', [poly(ellipse(a.pt, brg, a.sx * RING[1], a.sy * RING[1]), { k: 2 }), poly(ellipse(a.pt, brg, a.sx * RING[0], a.sy * RING[0]), { k: 1 })]);
   }
   function many(kind, n, make) {
     const L = lists[kind];
@@ -343,7 +362,7 @@ const SLMap = (() => {
   /** The page no longer shows a map: stop the GPS so it does not drain the battery. */
   function hide() { model = null; if (host && host.parentNode) { host.parentNode.removeChild(host); [msgEl, attrEl].forEach(x => x.parentNode && x.parentNode.removeChild(x)); } gpsPause(); }
 
-  return { YD, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, ellipse, circle, bestAim, toXY, toLL,
+  return { YD, RING, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, ellipse, circle, bestAim, toXY, toLL,
     gps, fresh, locate, gpsSet, gpsMode, onGps: f => { subs.add(f); return () => subs.delete(f); }, show, hide, view, photo, hasKey: () => !!String(CFG().esriKey || '').trim(), lib: () => !!window.maplibregl,
     mapCenter: () => lastCenter, redraw: sync, _map: () => map, _ready: () => ready };
 })();

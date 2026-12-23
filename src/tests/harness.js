@@ -46,6 +46,12 @@ async function start(opt = {}) {
   };
   await ctx.route('https://ibasemaps-api.arcgis.com/**', esri);
   await ctx.route('https://server.arcgisonline.com/**', esri);
+  // Rounds start as practice rounds here, with club and aim advice on. A test of rounds that count for a handicap (the app's own default) passes post: true.
+  if (!opt.post) await ctx.addInitScript(() => { try { if (localStorage.getItem('strokeLedger.post') === null) localStorage.setItem('strokeLedger.post', '0'); } catch (e) { /* no storage in this test */ } });
+  // A phone's GPS measures again every second, also when it stands still. The test browser reports a place once and lets it grow old, so it is sent again each second.
+  const gps = { at: opt.geo || null, beat: null };
+  const send = async () => { if (gps.at) try { await ctx.setGeolocation(gps.at); } catch (e) { /* the browser is closing */ } };
+  if (opt.geo !== null) gps.beat = setInterval(send, 1000);
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -61,10 +67,12 @@ async function start(opt = {}) {
     async tapMap(ll) { const [x, y, w, h, px, py] = await t.px(ll); if (px < 4 || py < 4 || px > w - 4 || py > h - 4) throw new Error('point is off the map: ' + ll); await page.evaluate(() => document.querySelector('#mapSlot').scrollIntoView({ block: 'center' })); const [x2, y2] = await t.px(ll); await page.touchscreen.tap(x2, y2); await page.waitForTimeout(120); },
     jump: (ll, zoom, bearing = 0) => page.evaluate(([ll, zoom, bearing]) => SLMap._map().jumpTo({ center: [ll[1], ll[0]], zoom, bearing }), [ll, zoom, bearing]),
     async dragMarker(sel, toLL) { await page.evaluate(() => document.querySelector('#mapSlot').scrollIntoView({ block: 'center' })); const b = await page.locator(sel).first().boundingBox(); const [tx, ty] = await t.px(toLL); const sx = b.x + b.width / 2, sy = b.y + b.height / 2, foot = sel === '.mk-flag' ? [-8, b.height / 2 - 2] : [0, 0], x = tx - foot[0], y = ty - foot[1]; await page.mouse.move(sx, sy); await page.mouse.down(); for (let i = 1; i <= 6; i++) await page.mouse.move(sx + (x - sx) * i / 6, sy + (y - sy) * i / 6); await page.mouse.up(); await page.waitForTimeout(150); },
-    geo: (ll, acc = 4) => ctx.setGeolocation({ latitude: ll[0], longitude: ll[1], accuracy: acc }),
+    geo: (ll, acc = 4) => { gps.at = { latitude: ll[0], longitude: ll[1], accuracy: acc }; return send(); },
+    /** stop the GPS from measuring again: the last place grows old, as it does when a phone loses its signal */
+    gpsStall: () => { clearInterval(gps.beat); gps.beat = null; },
     data: () => page.evaluate(() => JSON.parse(localStorage.getItem('strokeLedger.v1'))),
     shot: async (name, full) => { await page.waitForTimeout(350); await page.screenshot({ path: path.join(__dirname, 'out', name + '.png'), fullPage: !!full }); },
-    async end() { t.ok(!errors.length, 'no page errors', errors.slice(0, 5)); await browser.close(); srv.close(); console.log(t.fails ? `\n${t.fails} of ${t.n} checks FAILED` : `\nall ${t.n} checks passed`); process.exitCode = t.fails ? 1 : 0; }
+    async end() { clearInterval(gps.beat); t.ok(!errors.length, 'no page errors', errors.slice(0, 5)); await browser.close(); srv.close(); console.log(t.fails ? `\n${t.fails} of ${t.n} checks FAILED` : `\nall ${t.n} checks passed`); process.exitCode = t.fails ? 1 : 0; }
   };
   fs.mkdirSync(path.join(__dirname, 'out'), { recursive: true });
   return t;

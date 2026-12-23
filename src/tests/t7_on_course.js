@@ -20,10 +20,10 @@ let fails = 0;
   t.ok((await pressed()).length === 0, 'tapping it again clears it, as before');
   await p.click('button[data-act=padClub][data-v=D]');
   await p.click('button[data-act=padLie][data-v=fwy]'); await p.fill('#pad-d', '150'); await p.click('form[data-sub=addShot] button[type=submit]');
-  t.ok(JSON.stringify(await pressed()) === '["7i"]', 'from 150 yards the club with the nearest carry is suggested (7-iron, 150)', await pressed());
+  t.ok(JSON.stringify(await pressed()) === '["8i"]', 'from 150 yards the club whose total is nearest is suggested (8-iron 145; the 7-iron carries 150 but finishes at 156)', await pressed());
   await p.click('button[data-act=padLie][data-v=grn]'); await p.fill('#pad-d', '25'); await p.click('form[data-sub=addShot] button[type=submit]');
   let h = await hole(t, 0);
-  t.ok(h.shots[1].c === '7i', 'a suggested club left as it is is saved with the shot');
+  t.ok(h.shots[1].c === '8i', 'a suggested club left as it is is saved with the shot');
   t.ok(JSON.stringify(await pressed()) === '["P"]' && await p.locator('button[data-act=putts]').count() === 2 && await p.locator('#clubSugg').count() === 0, 'on the green: the putter, plus 2 putts and 3 putts');
   await p.click('button[data-act=putts][data-v="2"]');
   h = await hole(t, 0);
@@ -44,7 +44,7 @@ let fails = 0;
   t.ok(h.done && h.shots.length === 4 && !h.shots.some(s => s.u), 'deleting a putt with no length leaves the hole holed with one putt fewer');
   // par 3: the club that fits the yardage
   await p.click('.strip button[data-i="1"]');
-  t.ok(JSON.stringify(await pressed()) === '["4H"]', 'par 3 of 188 yards: the 4-hybrid (185 carry) is suggested', await pressed());
+  t.ok(JSON.stringify(await pressed()) === '["4H"]', 'par 3 of 188 yards: the 4-hybrid (total 195) is suggested', await pressed());
   // the hole plan's club wins on the tee
   await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); d.courses.list.find(c => c.id === 'sdcc-caobas').holes[2].plan.club = '3W'; localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); });
   await p.reload(); await p.waitForSelector('#tabs button');

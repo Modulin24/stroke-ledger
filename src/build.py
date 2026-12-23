@@ -130,7 +130,7 @@ self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Prom
 const timed = (url, ms) => new Promise((res, rej) => {{ const t = setTimeout(() => rej(new Error('slow')), ms); fetch(url, {{ cache: 'no-cache' }}).then(x => {{ clearTimeout(t); res(x); }}, x => {{ clearTimeout(t); rej(x); }}); }});
 self.addEventListener('fetch', e => {{
   const r = e.request, u = new URL(r.url);
-  if (r.method !== 'GET' || u.origin !== location.origin) return;
+  if (r.method !== 'GET' || u.origin !== location.origin || u.pathname.endsWith('/sw.js')) return;          // this file itself is never kept: a stored copy would hide an update
   e.respondWith((async () => {{
     const c = await caches.open(V), key = u.origin + u.pathname;
     if (r.mode === 'navigate' || FRESH.test(u.pathname)) {{

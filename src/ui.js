@@ -1072,7 +1072,7 @@ function aimWords(p, pt) {
   const c = p.cen, brg = SLMap.bearing(p.from, c), d = SLMap.dist(p.from, pt), off = (SLMap.bearing(p.from, pt) - brg + 540) % 360 - 180, across = Math.round(d * Math.sin(off * Math.PI / 180)), along = Math.round(d * Math.cos(off * Math.PI / 180) - SLMap.dist(p.from, c));
   const yd = v => `${Math.abs(v)} yd${Math.abs(v) === 1 ? '' : 's'}`;
   if (p.tee) return `${across ? `${yd(across)} ${across < 0 ? 'left' : 'right'} of the straight line to the green` : 'on the straight line to the green'}, ${yds(d)} out`;
-  return [across && `${yd(across)} ${across < 0 ? 'left' : 'right'}`, along && `${yd(along)} ${along < 0 ? 'short' : 'long'}`].filter(Boolean).join(' and ').replace(/$/, across || along ? ' of the middle of the green' : 'the middle of the green');
+  return across || along ? `${[across && `${yd(across)} ${across < 0 ? 'left' : 'right'}`, along && `${yd(along)} ${along < 0 ? 'short' : 'long'}`].filter(Boolean).join(' and ')} of the middle of the green` : 'at the middle of the green';
 }
 /** What to stay away from: the outlines the plain aim would find most often, with the side they are on. */
 function avoidWords(p) {
@@ -1469,6 +1469,7 @@ function vSetup() {
       `<input id="bag-side-${i}" type="text" autocomplete="off" autocapitalize="characters" data-ch="bag" data-i="${i}" data-k="side" value="${sideText(+c.side || 0)}" aria-label="usual miss, ${esc(c.name)}">`,
       px[c.id] && px[c.id].n >= 3 ? `± ${num(px[c.id].avg / 1.25, 0)} (${px[c.id].n} shots)` : '–',
       st.bag.length > 1 ? `<button type="button" class="btn ghost sm" data-act="delClub" data-i="${i}" aria-label="Remove ${esc(c.name)} from the bag">Remove</button>` : '']))}
+    <div class="btnrow"><label class="f inline">The same usual miss for every club<input id="bag-side-all" type="text" autocomplete="off" autocapitalize="characters" placeholder="8 R" aria-label="usual miss for every club"></label><button type="button" class="btn ghost sm" data-act="sideAll">Set</button></div>
     <div class="chips"><span class="lbl">Add a club</span>${CLUBS.filter(c => !st.bag.some(b => b.id === c.id)).map(c => `<button type="button" class="chip" data-act="addClub" data-v="${c.id}">+ ${esc(c.name)}</button>`).join('')}<button type="button" class="chip" data-act="addClub" data-v="">+ Custom club</button></div>
     <p class="sub">The shot pad shows the clubs in your bag, so keep it to the ones you carry. A club from this list comes with starting distances for you to replace.</p>
     <p class="sub">"From your rounds" turns the average distance your logged approach shots finish from the hole into a ± figure, once a club has 3 or more shots.</p></section>${gpsClubCard()}
@@ -2063,7 +2064,7 @@ const ACT = {
   gpBest: () => { const gp = S.ui.gp; if (!gp) return; gp.club = ''; gp.pt = null; gp.saved = 0; render(); },
   gpSave: () => {
     const gp = S.ui.gp, c = gp && courseById(gp.cid), x = gpHoleX(), p = x && !roundOn() && planCalc(c, gp.n); if (!p) return;
-    x.plan.club = p.cur.k.id; x.plan.ag = SLMap.r6(p.pt); x.plan.aim = aimWords(p, p.pt).replace(/^./, s => s.toUpperCase()); x.plan.avoid = avoidWords(p); gp.saved = 1; touchCourses(); render();
+    x.plan.club = p.cur.k.id; x.plan.ag = SLMap.r6(p.pt); x.plan.aim = aimWords(p, p.pt).replace(/^at /, '').replace(/^./, s => s.toUpperCase()); x.plan.avoid = avoidWords(p); gp.saved = 1; touchCourses(); render();
   },
   gpClear: () => { const x = gpHoleX(); if (!x) return; x.plan = { club:'', aim:'', avoid:'', notes:x.plan.notes || '' }; S.ui.gp.saved = 0; touchCourses(); render(); },
   planHole: el => { const c = curCourse(), n = +el.dataset.n; S.ui.aimCourse = c.id; S.ui.aimHole = String(n); fillAim(); go('aim'); },
@@ -2341,6 +2342,7 @@ Object.assign(ACT, {
   badDrop: () => { try { localStorage.removeItem(LS_BAD); } catch (e) { /* ignore */ } render(); },
   bagSetup: () => { go('setup'); const el = $('#bagCard'); if (el) el.scrollIntoView({ block:'start' }); },
   bagKeep: () => { try { localStorage.setItem(BAG_HINT, '1'); } catch (e) { /* ignore */ } render(); },
+  sideAll: () => { const v = readSide(($('#bag-side-all') || {}).value || ''); if (v == null) return; S.settings.bag.forEach(c => { if (+c.carry > 0 && c.id !== putterId()) c.side = v; }); touchSettings(); render(); },
   useGps: el => {
     const m = measuredClubs()[el.dataset.c], k = club(el.dataset.c); if (!m || !k || m.nFull < GPS_MIN.d) return;
     const ratio = +k.total > 0 && +k.carry > 0 ? +k.carry / +k.total : 0.94;

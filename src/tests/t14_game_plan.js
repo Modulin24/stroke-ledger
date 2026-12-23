@@ -85,6 +85,10 @@ let fails = 0;
   await p.click('#setupBtn');
   const i8 = (await t.data()).settings.bag.findIndex(c => c.id === '8i'), side = async v => { await p.fill(`#bag-side-${i8}`, v); await p.locator(`#bag-side-${i8}`).blur(); await p.waitForTimeout(60); return [(await t.data()).settings.bag[i8].side, await p.inputValue(`#bag-side-${i8}`)]; };
   t.ok(JSON.stringify([await side('9 R'), await side('4 left'), await side('-6'), await side('12'), await side('nonsense'), await side('')]) === JSON.stringify([[9, '9 R'], [-4, '4 L'], [-6, '6 L'], [12, '12 R'], [12, '12 R'], [0, '0']]), 'usual miss: "9 R", "4 left", "-6" and "12" are understood, anything else leaves it as it was, blank is 0');
+  const put = (await t.data()).settings.bag.findIndex(c => c.id === 'P');
+  await p.fill('#bag-side-all', '7 r'); await p.click('button[data-act=sideAll]'); let sides = (await t.data()).settings.bag.map(c => c.side || 0);
+  t.ok(sides.every((v, i) => v === (i === put ? 0 : 7)) && await p.inputValue('#bag-side-0') === '7 R', 'one box sets the same miss for every club but the putter', sides);
+  await p.fill('#bag-side-all', '0'); await p.click('button[data-act=sideAll]');
   await side('9 R');
 
   // ---------- 4. the plan page

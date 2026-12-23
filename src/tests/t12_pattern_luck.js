@@ -71,7 +71,7 @@ let fails = 0;
   const p1 = await load(36, null, 5); let k = await card();
   t.ok(!k.red.some(x => /3 to 6|putt/i.test(x)), `36 holes, 5-foot putts holed at the benchmark's own rate (${Math.round(100 * p1)}%): putting is not called a weak spot`, k);
   await load(9, 0.33, 5); k = await card();
-  t.ok(!k.red.length && /No weak spot stands out from luck yet, over 9 shot-logged holes/.test(k.text) && /That could still be luck: about \d+ more shots like these would settle it/.test(k.text), '9 holes with a third of the 5-footers holed: said to be possibly luck, with how many more shots would settle it', k.text);
+  t.ok(!k.red.length && /No weak spot stands out from luck yet, over 9 holes logged in the app/.test(k.text) && /That could still be luck: about \d+ more shots like these would settle it/.test(k.text), '9 holes with a third of the 5-footers holed: said to be possibly luck, with how many more shots would settle it', k.text);
   await load(54, 0.33, 5); k = await card();
   const m = /([−-]\d\.\d+) per 18 holes, most likely between ([−-]\d\.\d+) and ([−-]\d\.\d+)\. 54 shots/.exec((k.red[0] || '').replace(/−/g, '-'));
   t.ok(k.red.length === 1 && /putt/i.test(k.red[0]) && m && +m[2] < +m[1] && +m[1] < +m[3] && +m[3] < 0, '54 holes of the same: named, with the range the true cost most likely lies in, all of it below zero', k);

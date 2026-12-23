@@ -96,12 +96,16 @@ const SGE = (() => {
     return t + add;
   }
 
-  /** A hole known only from its scorecard (score, putts, tee result, penalty codes): total strokes gained only. */
+  /** A hole known from one entry (score, putts, tee result, penalty codes), typed in the app or copied from a scorecard: total strokes gained, and no
+      numbers per shot. With the first putt's length (fp, in feet) the total splits in two: getting on the green, and putting. */
   function analyzeCard(h, base) {
-    const c = h.card, score = +c.s, pen = String(c.pen || ''), t = +c.t || 0, putts = (c.p == null || c.p === '') ? null : +c.p;
-    const sgTot = h.yards > 0 ? expected('tee', h.yards, base) - score : null;
-    const res = { card:true, shots:[], left:[], sg:{ ott:0, app:0, arg:0, putt:0, tot: sgTot || 0 }, sgTot, done:true, score, putts,
+    const c = h.card, score = +c.s || 0, pen = String(c.pen || ''), t = +c.t || 0, putts = (c.p == null || c.p === '') ? null : +c.p, fp = +c.fp || 0;
+    const yards = +h.ty || h.yards, sgTot = score && yards > 0 ? expected('tee', yards, base) - score : null;          // ty: what a par 3 plays today, its tee having moved
+    const res = { card:true, shots:[], left:[], sg:{ ott:0, app:0, arg:0, putt:0, tot: sgTot || 0 }, sgTot, done: score > 0, score: score || null, putts,
       pens: (pen.match(/[OWDP]/g) || []).length };
+    if (!res.done) return res;                       // an entry still being filled in
+    const sgPutt = putts === 0 ? 0 : putts > 0 && fp > 0 ? expected('grn', fp, base) - putts : null;
+    if (sgTot != null && sgPutt != null) res.two = { green: sgTot - sgPutt, putt: sgPutt };
     res.gir = putts == null ? null : (score - putts) <= h.par - 2;
     if (h.par >= 4 && t > 0) { res.fir = t === 3; res.teeDir = t === 3 ? 'F' : (t === 1 || t === 7) ? 'L' : (t === 2 || t === 8) ? 'R' : 'X'; }
     res.t5 = [h.par === 5 && score >= 6, score >= h.par + 2, putts != null && putts >= 3, false, false];
@@ -129,6 +133,7 @@ const SGE = (() => {
     }
     const res = { shots: out, sg, pens, putts, done: !!h.done && n > 0, score: null };
     if (!res.done) return res;
+    res.two = { green: sg.ott + sg.app + sg.arg, putt: sg.putt };
     const score = n + pens; res.score = score;
     const left = i => (n - i) + (pens - penBefore[i]);           // strokes from shot i to holing out
     const gi = sh.findIndex(s => s.lie === 'grn');
@@ -156,7 +161,8 @@ const SGE = (() => {
   function analyzeRound(r, base, o) {
     const z = () => ({ ott:0, app:0, arg:0, putt:0, tot:0 });
     // sg: shot-logged holes only (has the split). all: every hole with a total, scorecard holes included.
-    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0, gir:0, girN:0, fir:0, firN:0,
+    // two: every hole whose total splits into getting on the green and putting. hs: one line per finished hole, whichever way it was logged.
+    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, two:{ green:0, putt:0, tot:0, n:0 }, hs:[], pens:0, putts:0, puttN:0, reach:0, gir:0, girN:0, fir:0, firN:0,
       ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[] };
     (r.holes || []).forEach((h, hi) => {
       const a = analyzeHole(h, base, o); A.holes.push(a);
@@ -169,6 +175,10 @@ const SGE = (() => {
       if (a.ud != null) { A.udN++; if (a.ud) A.ud++; }
       if (a.teeDir) { A.tee.n++; A.tee[a.teeDir]++; }
       a.t5.forEach((v, i) => { if (v) A.t5[i]++; });
+      if (a.two) { A.two.green += a.two.green; A.two.putt += a.two.putt; A.two.tot += a.two.green + a.two.putt; A.two.n++; }
+      { const q = a.card ? h.card : null, s0 = q ? null : h.shots[0], g = q ? null : h.shots.find(s => s.lie === 'grn');
+        A.hs.push({ rid:r.id, date:r.date, cid:h.cid, hn:h.n, hi, par:h.par, quick:!!q, c:(q ? q.c : s0.c) || '', dir:a.teeDir || '', tp: q ? !!q.tp : s0.p > 0, fp: q ? +q.fp || 0 : g ? +g.d || 0 : 0,
+          putts:a.putts, pens:a.pens, over:a.score - h.par, sg: q ? a.sgTot : a.sg.tot, green: a.two ? a.two.green : null, putt: a.two ? a.two.putt : null, ok: h.ok == null ? null : !!h.ok }); }
       if (a.card) { if (a.sgTot != null) { A.all.sg += a.sgTot; A.all.n++; } return; }
       A.shot++; A.all.sg += a.sg.tot; A.all.n++;
       for (const k in a.sg) A.sg[k] += a.sg[k];
@@ -183,7 +193,7 @@ const SGE = (() => {
   }
 
   function aggregate(rounds, base, o) {
-    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0,
+    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, two:{ green:0, putt:0, tot:0, n:0 }, hs:[], pens:0, putts:0, puttN:0, reach:0,
       gir:0, girN:0, fir:0, firN:0, ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[], rounds:[] };
     rounds.forEach(r => {
       const a = analyzeRound(r, base, o);
@@ -194,8 +204,10 @@ const SGE = (() => {
       G.all.sg += a.all.sg; G.all.n += a.all.n;
       for (const k in a.sg) G.sg[k] += a.sg[k];
       for (const k in a.tee) G.tee[k] += a.tee[k];
+      for (const k in a.two) G.two[k] += a.two[k];
       a.t5.forEach((v, i) => G.t5[i] += v);
       for (const x of a.recs) G.recs.push(x);
+      for (const x of a.hs) G.hs.push(x);
       G.rounds.push({ id:r.id, date:r.date, src:r.src || '', a });
     });
     return G;
@@ -206,18 +218,37 @@ const SGE = (() => {
       need: how many more shots like these would settle it. */
   // Tried on simulated golfers with no weak spot: 1% to 10% of them get one named (every one did under the old rule). A real one that costs a stroke
   // a round is named after 10 rounds for 80% to 92% of golfers in putting, approaches and short game; the driver takes about 30 rounds.
-  const SURE = { n: 20, z: 3 };
-  function standing(r, holes) {
+  // Holes logged in one entry fall into 8 groups instead of some 20, so a lower bar (zq) keeps the same promise: 3% of golfers with no weak spot get one named.
+  const SURE = { n: 20, z: 3, zq: 2.6 };
+  function standing(r, holes, z = SURE.z) {
     const se = r.n > 1 ? r.sd / Math.sqrt(r.n) : Infinity, k = holes ? r.n / holes * 18 : 0;
-    return { sure: r.n >= SURE.n && Math.abs(r.per) > SURE.z * se, lo: (r.per - 1.96 * se) * k, hi: (r.per + 1.96 * se) * k,
-      need: r.n > 1 && r.per ? Math.max(1, Math.ceil(Math.max(SURE.n, (SURE.z * r.sd / r.per) ** 2)) - r.n) : Infinity };
+    return { sure: r.n >= SURE.n && Math.abs(r.per) > z * se, lo: (r.per - 1.96 * se) * k, hi: (r.per + 1.96 * se) * k,
+      need: r.n > 1 && r.per ? Math.max(1, Math.ceil(Math.max(SURE.n, (z * r.sd / r.per) ** 2)) - r.n) : Infinity };
+  }
+
+  /** How many, how much and how spread out: strokes gained in the shape standing() reads. holes: how many holes they come from. */
+  function rowOf(vals, holes) {
+    const n = vals.length, sg = vals.reduce((t, v) => t + v, 0), per = n ? sg / n : 0;
+    return { n, sg, per, per18: holes ? sg / holes * 18 : 0, sd: n > 1 ? Math.sqrt(vals.reduce((t, v) => t + (v - per) ** 2, 0) / (n - 1)) : 0 };
+  }
+  /** First putts by length, from every hole where that length is known: your putts, the benchmark's, and the three-putts. */
+  const FPB = [[0, 6], [6, 12], [12, 20], [20, 30], [30, 9999]];
+  function firstPutts(hs, base) {
+    return FPB.map(([lo, hi]) => {
+      const xs = hs.filter(x => x.fp > lo && x.fp <= hi && x.putts > 0), n = xs.length, av = f => n ? xs.reduce((t, x) => t + f(x), 0) / n : 0;
+      return { label: hi > 999 ? `over ${lo}` : lo ? `${lo}–${hi}` : `up to ${hi}`, xs, n, putts: av(x => x.putts), exp: av(x => expected('grn', x.fp, base)), three: 100 * av(x => x.putts >= 3 ? 1 : 0), one: 100 * av(x => x.putts === 1 ? 1 : 0) };
+    });
+  }
+  /** Two groups of holes compared: the difference of their averages and where the true difference most likely lies (95%). */
+  function gap(a, b) {
+    const A = rowOf(a, 0), B = rowOf(b, 0), d = A.per - B.per, se = A.n > 1 && B.n > 1 ? Math.sqrt(A.sd ** 2 / A.n + B.sd ** 2 / B.n) : Infinity;
+    return { a:A, b:B, d, lo: d - 1.96 * se, hi: d + 1.96 * se };
   }
 
   const proxFt = x => x.nl === 'holed' ? 0 : x.nl === 'grn' ? x.nd : x.nd * 3;
   function buckets(recs, holes, o) {
     const row = (label, xs, extra) => {
-      const n = xs.length, s = xs.reduce((t, x) => t + x.sg, 0), per = n ? s / n : 0;
-      return Object.assign({ label, n, sg:s, per, per18: holes ? s / holes * 18 : 0, sd: n > 1 ? Math.sqrt(xs.reduce((t, x) => t + (x.sg - per) ** 2, 0) / (n - 1)) : 0 }, n ? extra(xs) : {});
+      return Object.assign({ label }, rowOf(xs.map(x => x.sg), holes), xs.length ? extra(xs) : {});
     };
     const pct = (xs, f) => 100 * xs.filter(f).length / xs.length;
     const mean = (xs, f) => xs.reduce((t, x) => t + f(x), 0) / xs.length;
@@ -331,6 +362,6 @@ const SGE = (() => {
   }
 
   return { D, TOUR, PFT, PUTT, DELTA, BASES, LIES, BANDS, MAKE, TYPICAL, expected, analyzeHole, analyzeRound, aggregate, buckets,
-    SURE, standing, clubProx, teePlan, approachPlan, breakEven, cdf };
+    SURE, standing, rowOf, firstPutts, gap, clubProx, teePlan, approachPlan, breakEven, cdf };
 })();
 if (typeof module !== 'undefined') module.exports = SGE;

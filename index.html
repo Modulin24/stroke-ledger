@@ -144,6 +144,7 @@ input[type=file]{font-size:14px;max-width:100%}
 .hb.s-2 b{box-shadow:0 0 0 2px var(--surface),0 0 0 3.5px var(--ink)}
 .hb.s1 b,.hb.s2 b{border-color:var(--ink)}
 .hb.s2 b{box-shadow:0 0 0 2px var(--surface),0 0 0 3.5px var(--ink)}
+.hb.s2 b,.hb.s-2 b{width:20px;height:20px;margin:3px 0 1px;font-size:15px}
 .holehead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .holehead h2{font-size:28px;text-transform:uppercase;letter-spacing:.03em}
 .holehead .meta{font-family:var(--font-d);font-size:19px;color:var(--ink2);font-weight:500}
@@ -212,6 +213,17 @@ ol.best button{width:100%;background:none;border:0;display:grid;grid-template-co
 .err{color:var(--loss);font-size:13px;font-weight:500}
 .holed{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}
 .holed .res{display:flex;align-items:baseline;gap:10px}
+/* one entry per hole: buttons big enough for a thumb */
+#quick{gap:8px;scroll-margin-top:4px}
+.qrow{display:flex;flex-direction:column;gap:3px;min-width:0}
+.qg{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:5px}
+.qw{display:flex;flex-wrap:wrap;gap:5px}
+.qb{min-height:42px;overflow-wrap:anywhere;min-width:0;border:1px solid var(--line2);border-radius:8px;background:var(--surface);font:600 18px/1.05 var(--font-d);padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.qb small{font:500 11px/1 var(--font-b);color:var(--muted)}
+.qb[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.qb[aria-pressed=true] small{color:inherit}
+.qoff .qb{opacity:.35}
+.qw .qb{padding:4px 11px;flex:1 0 auto}
 .plan{font-size:14px;color:var(--ink2);border-left:3px solid var(--flag);padding-left:9px}
 /* bars */
 .bars{display:flex;flex-direction:column;gap:6px}
@@ -288,6 +300,7 @@ svg .ink{fill:var(--ink)} svg .halo{paint-order:stroke;stroke:var(--surface);str
 .maptools{position:absolute;top:8px;right:8px;z-index:3;display:flex;flex-direction:column;gap:6px}
 .maptools button{background:rgba(14,20,18,.84);color:#e7eeea;border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:9px 6px;min-width:58px;font:600 13px var(--font-b)}
 .maptools button[aria-pressed=true]{background:#f5c518;color:#241b00;border-color:#f5c518}
+.maptools .logb{background:#eef2f0;color:#14201c;border-color:#eef2f0}
 .maptools .gpsbar{display:flex}
 .gpsbar span,.maptools .gpsbar button{flex:1;background:rgba(14,20,18,.84);color:#e7eeea;border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:5px 4px;font:500 11px/1.25 var(--font-b);text-align:center;display:flex;flex-direction:column;min-width:0}
 .gpsbar b{font-weight:600}
@@ -446,12 +459,16 @@ const SGE = (() => {
     return t + add;
   }
 
-  /** A hole known only from its scorecard (score, putts, tee result, penalty codes): total strokes gained only. */
+  /** A hole known from one entry (score, putts, tee result, penalty codes), typed in the app or copied from a scorecard: total strokes gained, and no
+      numbers per shot. With the first putt's length (fp, in feet) the total splits in two: getting on the green, and putting. */
   function analyzeCard(h, base) {
-    const c = h.card, score = +c.s, pen = String(c.pen || ''), t = +c.t || 0, putts = (c.p == null || c.p === '') ? null : +c.p;
-    const sgTot = h.yards > 0 ? expected('tee', h.yards, base) - score : null;
-    const res = { card:true, shots:[], left:[], sg:{ ott:0, app:0, arg:0, putt:0, tot: sgTot || 0 }, sgTot, done:true, score, putts,
+    const c = h.card, score = +c.s || 0, pen = String(c.pen || ''), t = +c.t || 0, putts = (c.p == null || c.p === '') ? null : +c.p, fp = +c.fp || 0;
+    const yards = +h.ty || h.yards, sgTot = score && yards > 0 ? expected('tee', yards, base) - score : null;          // ty: what a par 3 plays today, its tee having moved
+    const res = { card:true, shots:[], left:[], sg:{ ott:0, app:0, arg:0, putt:0, tot: sgTot || 0 }, sgTot, done: score > 0, score: score || null, putts,
       pens: (pen.match(/[OWDP]/g) || []).length };
+    if (!res.done) return res;                       // an entry still being filled in
+    const sgPutt = putts === 0 ? 0 : putts > 0 && fp > 0 ? expected('grn', fp, base) - putts : null;
+    if (sgTot != null && sgPutt != null) res.two = { green: sgTot - sgPutt, putt: sgPutt };
     res.gir = putts == null ? null : (score - putts) <= h.par - 2;
     if (h.par >= 4 && t > 0) { res.fir = t === 3; res.teeDir = t === 3 ? 'F' : (t === 1 || t === 7) ? 'L' : (t === 2 || t === 8) ? 'R' : 'X'; }
     res.t5 = [h.par === 5 && score >= 6, score >= h.par + 2, putts != null && putts >= 3, false, false];
@@ -479,6 +496,7 @@ const SGE = (() => {
     }
     const res = { shots: out, sg, pens, putts, done: !!h.done && n > 0, score: null };
     if (!res.done) return res;
+    res.two = { green: sg.ott + sg.app + sg.arg, putt: sg.putt };
     const score = n + pens; res.score = score;
     const left = i => (n - i) + (pens - penBefore[i]);           // strokes from shot i to holing out
     const gi = sh.findIndex(s => s.lie === 'grn');
@@ -506,7 +524,8 @@ const SGE = (() => {
   function analyzeRound(r, base, o) {
     const z = () => ({ ott:0, app:0, arg:0, putt:0, tot:0 });
     // sg: shot-logged holes only (has the split). all: every hole with a total, scorecard holes included.
-    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0, gir:0, girN:0, fir:0, firN:0,
+    // two: every hole whose total splits into getting on the green and putting. hs: one line per finished hole, whichever way it was logged.
+    const A = { holes:[], done:0, shot:0, score:0, par:0, sg:z(), live:z(), all:{ sg:0, n:0 }, two:{ green:0, putt:0, tot:0, n:0 }, hs:[], pens:0, putts:0, puttN:0, reach:0, gir:0, girN:0, fir:0, firN:0,
       ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[] };
     (r.holes || []).forEach((h, hi) => {
       const a = analyzeHole(h, base, o); A.holes.push(a);
@@ -519,6 +538,10 @@ const SGE = (() => {
       if (a.ud != null) { A.udN++; if (a.ud) A.ud++; }
       if (a.teeDir) { A.tee.n++; A.tee[a.teeDir]++; }
       a.t5.forEach((v, i) => { if (v) A.t5[i]++; });
+      if (a.two) { A.two.green += a.two.green; A.two.putt += a.two.putt; A.two.tot += a.two.green + a.two.putt; A.two.n++; }
+      { const q = a.card ? h.card : null, s0 = q ? null : h.shots[0], g = q ? null : h.shots.find(s => s.lie === 'grn');
+        A.hs.push({ rid:r.id, date:r.date, cid:h.cid, hn:h.n, hi, par:h.par, quick:!!q, c:(q ? q.c : s0.c) || '', dir:a.teeDir || '', tp: q ? !!q.tp : s0.p > 0, fp: q ? +q.fp || 0 : g ? +g.d || 0 : 0,
+          putts:a.putts, pens:a.pens, over:a.score - h.par, sg: q ? a.sgTot : a.sg.tot, green: a.two ? a.two.green : null, putt: a.two ? a.two.putt : null, ok: h.ok == null ? null : !!h.ok }); }
       if (a.card) { if (a.sgTot != null) { A.all.sg += a.sgTot; A.all.n++; } return; }
       A.shot++; A.all.sg += a.sg.tot; A.all.n++;
       for (const k in a.sg) A.sg[k] += a.sg[k];
@@ -533,7 +556,7 @@ const SGE = (() => {
   }
 
   function aggregate(rounds, base, o) {
-    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, pens:0, putts:0, puttN:0, reach:0,
+    const G = { n:0, holes:0, shot:0, shotRounds:0, score:0, par:0, sg:{ott:0,app:0,arg:0,putt:0,tot:0}, all:{ sg:0, n:0 }, two:{ green:0, putt:0, tot:0, n:0 }, hs:[], pens:0, putts:0, puttN:0, reach:0,
       gir:0, girN:0, fir:0, firN:0, ud:0, udN:0, t5:[0,0,0,0,0], tee:{ n:0, F:0, L:0, R:0, X:0 }, recs:[], rounds:[] };
     rounds.forEach(r => {
       const a = analyzeRound(r, base, o);
@@ -544,8 +567,10 @@ const SGE = (() => {
       G.all.sg += a.all.sg; G.all.n += a.all.n;
       for (const k in a.sg) G.sg[k] += a.sg[k];
       for (const k in a.tee) G.tee[k] += a.tee[k];
+      for (const k in a.two) G.two[k] += a.two[k];
       a.t5.forEach((v, i) => G.t5[i] += v);
       for (const x of a.recs) G.recs.push(x);
+      for (const x of a.hs) G.hs.push(x);
       G.rounds.push({ id:r.id, date:r.date, src:r.src || '', a });
     });
     return G;
@@ -556,18 +581,37 @@ const SGE = (() => {
       need: how many more shots like these would settle it. */
   // Tried on simulated golfers with no weak spot: 1% to 10% of them get one named (every one did under the old rule). A real one that costs a stroke
   // a round is named after 10 rounds for 80% to 92% of golfers in putting, approaches and short game; the driver takes about 30 rounds.
-  const SURE = { n: 20, z: 3 };
-  function standing(r, holes) {
+  // Holes logged in one entry fall into 8 groups instead of some 20, so a lower bar (zq) keeps the same promise: 3% of golfers with no weak spot get one named.
+  const SURE = { n: 20, z: 3, zq: 2.6 };
+  function standing(r, holes, z = SURE.z) {
     const se = r.n > 1 ? r.sd / Math.sqrt(r.n) : Infinity, k = holes ? r.n / holes * 18 : 0;
-    return { sure: r.n >= SURE.n && Math.abs(r.per) > SURE.z * se, lo: (r.per - 1.96 * se) * k, hi: (r.per + 1.96 * se) * k,
-      need: r.n > 1 && r.per ? Math.max(1, Math.ceil(Math.max(SURE.n, (SURE.z * r.sd / r.per) ** 2)) - r.n) : Infinity };
+    return { sure: r.n >= SURE.n && Math.abs(r.per) > z * se, lo: (r.per - 1.96 * se) * k, hi: (r.per + 1.96 * se) * k,
+      need: r.n > 1 && r.per ? Math.max(1, Math.ceil(Math.max(SURE.n, (z * r.sd / r.per) ** 2)) - r.n) : Infinity };
+  }
+
+  /** How many, how much and how spread out: strokes gained in the shape standing() reads. holes: how many holes they come from. */
+  function rowOf(vals, holes) {
+    const n = vals.length, sg = vals.reduce((t, v) => t + v, 0), per = n ? sg / n : 0;
+    return { n, sg, per, per18: holes ? sg / holes * 18 : 0, sd: n > 1 ? Math.sqrt(vals.reduce((t, v) => t + (v - per) ** 2, 0) / (n - 1)) : 0 };
+  }
+  /** First putts by length, from every hole where that length is known: your putts, the benchmark's, and the three-putts. */
+  const FPB = [[0, 6], [6, 12], [12, 20], [20, 30], [30, 9999]];
+  function firstPutts(hs, base) {
+    return FPB.map(([lo, hi]) => {
+      const xs = hs.filter(x => x.fp > lo && x.fp <= hi && x.putts > 0), n = xs.length, av = f => n ? xs.reduce((t, x) => t + f(x), 0) / n : 0;
+      return { label: hi > 999 ? `over ${lo}` : lo ? `${lo}–${hi}` : `up to ${hi}`, xs, n, putts: av(x => x.putts), exp: av(x => expected('grn', x.fp, base)), three: 100 * av(x => x.putts >= 3 ? 1 : 0), one: 100 * av(x => x.putts === 1 ? 1 : 0) };
+    });
+  }
+  /** Two groups of holes compared: the difference of their averages and where the true difference most likely lies (95%). */
+  function gap(a, b) {
+    const A = rowOf(a, 0), B = rowOf(b, 0), d = A.per - B.per, se = A.n > 1 && B.n > 1 ? Math.sqrt(A.sd ** 2 / A.n + B.sd ** 2 / B.n) : Infinity;
+    return { a:A, b:B, d, lo: d - 1.96 * se, hi: d + 1.96 * se };
   }
 
   const proxFt = x => x.nl === 'holed' ? 0 : x.nl === 'grn' ? x.nd : x.nd * 3;
   function buckets(recs, holes, o) {
     const row = (label, xs, extra) => {
-      const n = xs.length, s = xs.reduce((t, x) => t + x.sg, 0), per = n ? s / n : 0;
-      return Object.assign({ label, n, sg:s, per, per18: holes ? s / holes * 18 : 0, sd: n > 1 ? Math.sqrt(xs.reduce((t, x) => t + (x.sg - per) ** 2, 0) / (n - 1)) : 0 }, n ? extra(xs) : {});
+      return Object.assign({ label }, rowOf(xs.map(x => x.sg), holes), xs.length ? extra(xs) : {});
     };
     const pct = (xs, f) => 100 * xs.filter(f).length / xs.length;
     const mean = (xs, f) => xs.reduce((t, x) => t + f(x), 0) / xs.length;
@@ -681,7 +725,7 @@ const SGE = (() => {
   }
 
   return { D, TOUR, PFT, PUTT, DELTA, BASES, LIES, BANDS, MAKE, TYPICAL, expected, analyzeHole, analyzeRound, aggregate, buckets,
-    SURE, standing, clubProx, teePlan, approachPlan, breakEven, cdf };
+    SURE, standing, rowOf, firstPutts, gap, clubProx, teePlan, approachPlan, breakEven, cdf };
 })();
 if (typeof module !== 'undefined') module.exports = SGE;
 </script>
@@ -1073,6 +1117,7 @@ const VIEWS = ['rounds','stats','best','courses','aim','expect','guide','setup']
 const MISS = [['L','Left'],['R','Right'],['S','Short'],['O','Long']];
 const ZT = { fwy:'Fairway / fringe', rgh:'Rough', rec:'Trees', snd:'Bunker', pen:'Water', ob:'Out of bounds' };
 const CATS = [['ott','Off the tee'],['app','Approach'],['arg','Around green'],['putt','Putting'],['tot','Total']];
+const CATS2 = [['green','To the green'],['putt','Putting'],['tot','Total']];          // the split a hole logged in one entry gives
 const T5 = o => ['Bogey or worse on a par 5','Double bogey or worse','Three-putt',`Bogey or worse with ${o.wedgeYards} yds or less in`,'Missed easy up-and-down'];
 // Every club that can be put in the bag from Setup. Distances are starting points for a mid-handicap golfer and are meant to be replaced.
 const CLUBS = [['D','Driver',230,250],['3W','3-wood',210,225],['5W','5-wood',195,205],['7W','7-wood',185,194],['9W','9-wood',175,183],['4H','4-hybrid',185,195],['5H','5-hybrid',175,184],['6H','6-hybrid',165,173],
@@ -1096,7 +1141,7 @@ const S = {
     courseId:null, openHole:null, editCard:false, aimMode:'tee', aimCourse:'', aimHole:'',
     tee:{ len:400, fw:30, l1:8, lType:'rec', r1:8, rType:'rec', clubs:null },
     ap:{ dist:150, lie:'fwy', club:'', gw:25, gd:30, px:12, py:15, left:'rgh', right:'rgh', short:'fwy', long:'rgh' },
-    calc:{ l0:'fwy', d0:150, l1:'grn', d1:25, holed:false, pen:0 }, expLie:'fwy', backup:'', aim:null, mapEd:null }
+    calc:{ l0:'fwy', d0:150, l1:'grn', d1:25, holed:false, pen:0 }, expLie:'fwy', backup:'', aim:null, mapEd:null, meas:null, adv:null, qAll:false, qMore:false }
 };
 // Saved data and backup files are tidied before use: numbers are made numbers, so nothing typed into a file can end up in the page as code.
 const nz = (v, d = 0) => { const n = +v; return v == null || v === '' || !isFinite(n) ? d : n; };
@@ -1295,9 +1340,9 @@ const missChips = (act, cur, attrs = '') => MISS.map(([v, l]) => `<button type="
 const missText = m => MISS.filter(([v]) => (m || '').includes(v)).map(x => x[1].toLowerCase()).join(' ');
 const toggleMiss = (m, v) => { m = m || ''; if (m.includes(v)) return m.replace(v, ''); const opp = { L:'R', R:'L', S:'O', O:'S' }[v]; return m.replace(opp, '') + v; };
 function tbl(head, rows) { return `<div class="twrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }
-function sgBars(sg, scale, unit) {
-  const val = k => sg[k] * scale, mx = Math.max(1, ...CATS.map(c => Math.abs(val(c[0]))));
-  return `<div class="bars" role="img" aria-label="Strokes gained by part of the game">` + CATS.map(([k, l]) => {
+function sgBars(sg, scale, unit, cats = CATS) {
+  const val = k => sg[k] * scale, mx = Math.max(1, ...cats.map(c => Math.abs(val(c[0]))));
+  return `<div class="bars" role="img" aria-label="Strokes gained by part of the game">` + cats.map(([k, l]) => {
     const v = val(k), w = Math.min(100, Math.abs(v) / mx * 100).toFixed(1);
     return `<div class="bar-row${k === 'tot' ? ' tot' : ''}" title="${l}: ${fmt(v)} ${unit}"><span>${l}</span><span class="bt"><span class="bneg">${v < 0 ? `<i style="width:${w}%"></i>` : ''}</span><span class="bpos">${v > 0 ? `<i style="width:${w}%"></i>` : ''}</span></span><span class="bv num">${fmt(v)}</span></div>`;
   }).join('') + `</div>`;
@@ -1348,6 +1393,8 @@ function vRoundList() {
       ${c2 ? `<label class="f">Tees<select id="nr-t2" data-ch="nr" data-k="t2">${c2.tees.map(t => opt(t.name, t.name, nr.t2)).join('')}</select></label>` : ''}
     </div>${practice ? '' : `<div class="btnrow"><span class="lbl">This round</span>${seg('nrPost', nrPost() ? '1' : '0', POST_SEG)}</div>
     <p class="sub" id="nrPostNote">${nrPost() ? POST_ON : POST_OFF}</p>`}
+    <div class="btnrow"><span class="lbl">Log</span>${seg('nrLog', nrLog(), LOG_SEG)}</div>
+    <p class="sub">${nrLog() === 'hole' ? 'Once a hole is over: tee result, first putt, putts, score and one question. About seven taps, nothing to type.' : 'Club, lie and distance for each shot: strokes gained for every part of your game.'}</p>
     <div class="btnrow"><button class="btn flag" type="submit">Start round</button></div></form>`;
   }
   h += `<div class="btnrow"><h2 class="h2">Rounds</h2><span class="grow"></span><button class="btn ghost sm" data-act="go" data-view="setup">${CARD ? 'Import scorecards' : 'Import from TheGrint'}</button></div>`;
@@ -1371,7 +1418,13 @@ function normRound(r) {
     h.n = nz(h.n, 1); h.par = nz(h.par, 4) || 4; h.yards = nz(h.yards); h.shots = objs(h.shots);
     h.shots.forEach(s => { s.lie = lie(s.lie); s.d = s.u ? null : nz(s.d); if (s.p) s.p = nz(s.p); if (s.m) s.m = String(s.m); });
     if (h.next) { if (typeof h.next === 'object') { h.next.lie = lie(h.next.lie); h.next.d = nz(h.next.d); } else delete h.next; }
-    if (h.card) h.card = { s:nz(h.card.s), p: h.card.p == null || h.card.p === '' ? null : nz(h.card.p), t:nz(h.card.t), pen:String(h.card.pen || '') };
+    if (h.card) {
+      const c = h.card; h.card = { s:nz(c.s), p: c.p == null || c.p === '' ? null : nz(c.p), t:nz(c.t), pen:String(c.pen || '') };
+      if (nz(c.fp) > 0) h.card.fp = nz(c.fp); if (c.c) h.card.c = String(c.c); if (c.cg) h.card.cg = 1; if (c.tp) h.card.tp = 1;
+      if (!h.shots.length) h.done = h.card.s > 0;
+    }
+    if (h.ok != null) h.ok = +h.ok ? 1 : 0;
+    if (h.ty != null) { h.ty = nz(h.ty); if (!(h.ty > 0)) delete h.ty; }
     if (!h.done && h.shots.length && !h.next) { const s = h.shots.pop(); h.next = backTo(s); }          // older saves kept the ball's current spot as an unfinished last shot
   });
   return r;
@@ -1449,16 +1502,16 @@ function vRound(r) {
   const hi = S.ui.hole = Math.max(0, Math.min(S.ui.hole | 0, r.holes.length - 1));
   const h = r.holes[hi], ha = a.holes[hi], n = h.shots.length;
   const course = courseById(h.cid), plan = course && course.holes[h.n - 1] ? course.holes[h.n - 1].plan : null;
-  const anySg = a.holes.some(x => x.shots.some(s => s.sg != null));
+  const anySg = a.holes.some(x => x.shots.some(s => s.sg != null) || (x.card && x.sgTot != null)), quick = quickOn(r, h), cards = a.holes.some(x => x.card && x.done);
   let out = `<div class="rhead"><button class="btn ghost sm" data-act="closeRound">‹ Rounds</button>
     <div class="rtitle"><b>${esc(roundName(r))}</b><span>${dateLabel(r.date)}${r.example ? ' · <em class="tag">Example</em>' : ''}</span></div>
     <div class="rsum"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)} thru ${a.done}` : 'no holes yet'}</span>${sgChip(anySg ? a.live.tot : null)}</div></div>`;
   out += `<div class="strip" style="grid-template-columns:repeat(${Math.min(9, r.holes.length)},1fr)">` + r.holes.map((x, i) => {
     const xa = a.holes[i]; let cls = 'hb';
     if (i === hi) cls += ' cur';
-    if (xa.done) { const dl = xa.score - x.par; cls += dl <= -2 ? ' s-2' : dl === -1 ? ' s-1' : dl === 0 ? '' : dl === 1 ? ' s1' : ' s2'; } else if (x.shots.length) cls += ' part';
-    return `<button class="${cls}" data-act="hole" data-i="${i}" aria-label="Hole ${i + 1}${xa.done ? ', score ' + xa.score : ''}"><i>${i + 1}</i><b class="num">${xa.done ? xa.score : x.shots.length ? '·' : ''}</b></button>`;
-  }).join('') + `</div>`;
+    if (xa.done) { const dl = xa.score - x.par; cls += dl <= -2 ? ' s-2' : dl === -1 ? ' s-1' : dl === 0 ? '' : dl === 1 ? ' s1' : ' s2'; } else if (x.shots.length || x.card) cls += ' part';
+    return `<button class="${cls}" data-act="hole" data-i="${i}" aria-label="Hole ${i + 1}${xa.done ? ', score ' + xa.score : ''}"><i>${i + 1}</i><b class="num">${xa.done ? xa.score : x.shots.length || x.card ? '·' : ''}</b></button>`;
+  }).join('') + `</div>` + quickNote(r, hi);
   out += `<section class="card"><div class="holehead"><h2>Hole ${hi + 1}</h2><span class="meta">Par ${h.par} · ${h.yards} yds</span>
     <span class="nav"><button class="btn ghost sm" data-act="hole" data-i="${hi - 1}" ${hi ? '' : 'disabled'} aria-label="Previous hole">‹</button><button class="btn ghost sm" data-act="hole" data-i="${hi + 1}" ${hi < r.holes.length - 1 ? '' : 'disabled'} aria-label="Next hole">›</button></span></div>`;
   if (plan && (plan.club || plan.aim || plan.avoid)) out += `<p class="plan"><b>Plan:</b> ${[plan.club && esc(clubName(plan.club)), plan.aim && esc(plan.aim), plan.avoid && 'avoid ' + esc(plan.avoid)].filter(Boolean).join(' · ')}</p>`;
@@ -1480,12 +1533,13 @@ function vRound(r) {
   }).join('') + `</ul>`;
   const mapped = MAPS && !!geoOf(holeDef(h));          // with a map, the shot pad sits right under the photo and the list follows it
   if (!mapped || ha.done) out += list;
-  if (ha.done) {
+  if (ha.done && !ha.card) {
     out += `<div class="holed"><div class="res"><span class="big num">${ha.score}</span><span>${scoreName(ha.score - h.par)}</span>${sgChip(ha.sg.tot)}</div>
-      <div class="btnrow"><button class="btn ghost sm" data-act="reopen">Reopen hole</button>${hi < r.holes.length - 1 ? `<button class="btn flag" data-act="hole" data-i="${hi + 1}">Next hole ›</button>` : `<button class="btn flag" data-act="finishRound">Finish round</button>`}</div></div>`;
+      <div class="btnrow"><button class="btn ghost sm" data-act="reopen">Reopen hole</button>${hi < r.holes.length - 1 ? `<button class="btn flag" data-act="hole" data-i="${hi + 1}">Next hole ›</button>` : `<button class="btn flag" data-act="finishRound">Finish round</button>`}</div></div>${okRow(h)}`;
   }
   out += `</section>`;
-  if (!ha.done) {
+  if (quick) out += quickCard(r, hi, ha);
+  else if (!ha.done) {
     const p = padFor(r, hi), st = startPos(h), live = liveRound(r);
     out += `<form class="card pad" data-sub="addShot"><div class="padhead"><span class="lbl">Shot ${n + 1}</span><b>${n ? `From ${FROM[st.lie]}, ${dist(st.d)} ${st.lie === 'grn' ? 'feet' : 'yards'} out` : 'From the tee'}</b></div>${markRow(h, p, n)}
       ${n ? '' : `<label class="f inline">Hole plays<input id="pad-d0" type="text" inputmode="numeric" autocomplete="off" data-in="padD0" data-ch="padD0" value="${esc(p.d0)}"><span>yards today</span></label>`}
@@ -1495,13 +1549,14 @@ function vRound(r) {
       ${p.err ? `<p class="err" role="alert">${esc(p.err)}</p>` : ''}
       <div class="pad-last"><span class="lbl">Missed</span>${missChips('padMiss', p.m)}<span class="lbl">Penalty</span>${seg('padPen', String(p.p || 0), [['0','None'],['1','+1'],['2','+2']])}</div>
       <div class="btnrow"><button class="btn" type="submit">Save shot</button><button class="btn flag" type="button" data-act="holed">Holed it</button>${st.lie === 'grn' ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}<span class="grow"></span><button class="btn ghost sm" type="button" data-act="rehit">OB or lost: re-hit</button>${n ? `<button class="btn ghost sm" type="button" data-act="undoShot">Undo last shot</button>` : ''}</div>
+      ${n ? '' : `<div class="btnrow"><button class="btn ghost sm" type="button" data-act="logMode" data-v="hole">One entry for the whole hole instead</button></div>`}
       ${st.lie === 'grn' ? `<p class="sub">2 putts and 3 putts finish the hole from here. Type the next putt's length first if you know it. Left blank, the app scores your putting from this putt's length and the number of putts.</p>` : ''}
       <p class="sub">${st.lie === 'grn' ? '' : !(p.cAuto && p.c) ? 'Pick the club you hit. ' : !live ? 'The club is picked for you from the hole plan or the distance: tap another if you hit something else. ' : p.after ? 'The club is a guess from the distance you had: tap the one you hit. ' : 'The club is from your plan for this hole: tap another if you hit something else. '}Say where the ball finished and how far it has left. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p></form>`;
   }
   if (mapped && !ha.done && n) out += `<section class="card"><h3 class="h3">Shots on this hole</h3>${list}</section>`;
   if (anySg) {
-    const t5 = T5(o);
-    out += `<section class="card"><h3 class="h3">This round vs ${esc(E.BASES[base()])}</h3>${sgBars(a.live, 1, 'strokes')}
+    const t5 = T5(o), only = a.all.n - a.two.n;
+    out += `<section class="card"><h3 class="h3">This round vs ${esc(E.BASES[base()])}</h3>${cards ? sgBars({ green:a.two.green, putt:a.two.putt, tot:a.all.sg }, 1, 'strokes', CATS2) + (only ? `<p class="sub">${only} hole${only > 1 ? 's' : ''} without the first putt's length count${only > 1 ? '' : 's'} in the total only.</p>` : '') : sgBars(a.live, 1, 'strokes')}
       <div class="kv"><div><b>${a.done ? a.gir : '–'}<small> / ${a.done}</small></b><span>Greens in regulation</span></div><div><b>${a.firN ? a.fir : '–'}<small> / ${a.firN}</small></b><span>Fairways</span></div>
       <div><b>${a.putts}</b><span>Putts</span></div><div><b>${a.udN ? a.ud : '–'}<small> / ${a.udN}</small></b><span>Up-and-downs</span></div><div><b>${a.pens}</b><span>Penalty strokes</span></div></div>
       <div class="t5"><span class="lbl">Tiger 5 mistakes: ${a.t5.reduce((x, y) => x + y, 0)}</span>${t5.map((l, i) => `<div><span>${l}</span><b class="num">${a.t5[i]}</b></div>`).join('')}</div></section>`;
@@ -1514,6 +1569,88 @@ function vRound(r) {
     <div class="btnrow">${S.ui.confirm === 'delRound' ? `<span>Delete this round for good?</span><button class="btn sm danger ghost" data-act="delRound">Delete</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn sm ghost danger" data-act="ask" data-v="delRound">Delete round</button>`}</div></section>`;
   return out;
 }
+
+/* ---------- one entry per hole: the whole hole in a few taps once it is over ---------- */
+/* On the round: log = 'hole'. On the hole: card = { s, p, t, pen, fp, c, cg, tp }: score, putts, tee result, penalty letters, first putt in feet, tee
+   club, cg 1 when that club is the app's guess, tp 1 when the penalty came off the tee. ok (1 or 0) is the golfer's own verdict on the decisions. */
+const LOG_K = 'strokeLedger.log';
+const LOG_SEG = [['shot', 'Every shot'], ['hole', 'One entry per hole']];
+const logPref = () => { try { return localStorage.getItem(LOG_K) === 'hole' ? 'hole' : 'shot'; } catch (e) { return 'shot'; } };
+const setLogPref = v => { try { localStorage.setItem(LOG_K, v); } catch (e) { /* not kept: asked again next time */ } };
+const nrLog = () => S.ui.nr.log || logPref();
+const FEET = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 60];          // close together where a foot matters, far apart where it does not
+const quickOn = (r, h) => !(h.shots || []).length && (!!h.card || r.log === 'hole');
+const penCount = c => (String(c.pen || '').match(/[OWDP]/g) || []).length;
+/** Numbers that cannot all be true. */
+function quickWrong(h) {
+  const c = h.card; if (!c || !(c.s > 0) || c.p == null) return '';
+  const pen = penCount(c);
+  return c.s - c.p - pen < 1 ? `A score of ${c.s} with ${c.p} putt${c.p === 1 ? '' : 's'}${pen ? ` and ${pen} penalty stroke${pen === 1 ? '' : 's'}` : ''} leaves no stroke to reach the green. Check them.` : '';
+}
+/** Every question answered. */
+const quickFull = h => { const c = h.card; return !!c && c.s > 0 && c.t > 0 && c.p != null && (c.p === 0 || c.fp > 0) && h.ok != null; };
+const longClubs = () => { const put = putterId(); return S.settings.bag.filter(k => +k.carry > 0 && k.id !== put).sort((a, b) => reachOf(b) - reachOf(a)); };
+/** The club this tee shot was most likely hit with: the hole plan's, else the one tapped most on this hole before, else the longest on a par 4 or 5
+    and the one whose total fits a par 3. Only asked once the tee shot is over (see liveRound). */
+function teeGuess(r, h) {
+  const bag = longClubs(); if (!bag.length) return '';
+  const x = holeDef(h), plan = (x && x.plan) || {}, n = {};
+  if (plan.club && bag.some(k => k.id === plan.club)) return plan.club;
+  Object.values(S.rounds).forEach(q => { if (q.example || q === r) return; (q.holes || []).forEach(z => {
+    if (z.cid !== h.cid || z.n !== h.n) return;
+    const c = z.card ? (z.card.cg ? '' : z.card.c) : z.shots && z.shots[0] && z.shots[0].c;
+    if (c && bag.some(k => k.id === c)) n[c] = (n[c] || 0) + 1;
+  }); });
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || (h.par >= 4 ? bag[0] : nearestClub(bag, +h.yards || 150)).id;
+}
+/** One tap on the entry card. Answering the last blank question moves the round on to the next hole; correcting an answer never does. */
+function quickEdit(f) {
+  const r = curRound(), h = curHole(); if (!r || !h || (h.shots || []).length) return;
+  const was = quickFull(h), hi = S.ui.hole, c = h.card || (h.card = { s:0, p:null, t:0, pen:'' });
+  f(c, h);
+  if (!c.s && c.p == null && !c.t && !c.pen && !c.fp && !c.c && h.ok == null) delete h.card;
+  h.done = !!(h.card && h.card.s > 0);
+  const top = () => { const q = $('#quick'); return q ? q.getBoundingClientRect().top : null; }, y0 = top();
+  S.ui.adv = null; S.ui.confirm = null; touchRound(r.id);
+  if (!was && quickFull(h) && !quickWrong(h) && hi < r.holes.length - 1) { S.ui.hole = hi + 1; S.ui.adv = { id:r.id, i:hi }; S.ui.pad = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); }
+  else { render(); const y1 = top(); if (y0 != null && y1 != null && Math.abs(y1 - y0) > 0.5) window.scrollBy(0, y1 - y0); }          // the round's header grows a line once a score is in: the buttons stay under the thumb
+}
+const quickPutts = c => c.p === 0 ? 'no putt' : `${c.p} putt${c.p === 1 ? '' : 's'}${c.fp ? ` from ${c.fp} feet` : ''}`;
+function quickNote(r, hi) {
+  const a = S.ui.adv; if (!a || a.id !== r.id || a.i !== hi - 1) return '';
+  const h = r.holes[a.i], c = h.card; if (!c) return '';
+  return `<div class="note maphint" id="advNote"><span><b>Hole ${hi} saved:</b> ${c.s}, ${quickPutts(c)}.</span><button type="button" class="btn ghost sm" data-act="hole" data-i="${a.i}">Change it</button></div>`;
+}
+function quickCard(r, hi, ha) {
+  const h = r.holes[hi], c = h.card || {}, p3 = h.par === 3, bag = longClubs(), last = hi === r.holes.length - 1, wrong = quickWrong(h);
+  const b = (act, v, label, on, sub = '') => `<button type="button" class="qb" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${label}${sub ? `<small>${sub}</small>` : ''}</button>`;
+  const row = (t, inner, n) => `<div class="qrow"><span class="lbl">${t}</span><div class="${n ? 'qg' : 'qw'}"${n ? ` style="--n:${n}"` : ''}>${inner}</div></div>`;
+  const tee = p3 ? [[1, 'Left'], [3, 'Green'], [2, 'Right'], [4, 'Short'], [6, 'Long']] : [[1, 'Left'], [3, 'Fairway'], [2, 'Right'], [5, 'Other miss']];
+  let list = S.ui.qAll ? bag : p3 ? bag.slice().sort((p, q) => Math.abs(reachOf(p) - h.yards) - Math.abs(reachOf(q) - h.yards)).slice(0, 4).sort((p, q) => reachOf(q) - reachOf(p)) : bag.slice(0, 4);
+  if (c.c && !list.some(k => k.id === c.c)) list = list.slice(0, 3).concat(bag.filter(k => k.id === c.c));          // the club in use always shows, in the same row
+  const times = v => String(c.pen || '').split(v).length - 1, pen = (v, l) => b('qPen', v, l + (times(v) > 1 ? ` ×${times(v)}` : ''), times(v));
+  const nm = d => d === -1 ? 'Birdie' : d === 0 ? 'Par' : d === 1 ? 'Bogey' : d === 2 ? 'Double' : d === 3 ? 'Triple' : d > 0 ? `+${d}` : `−${-d}`, sc = v => b('qS', v, v, c.s === v, nm(v - h.par));
+  const main = [-1, 0, 1, 2, 3, 4].map(d => h.par + d), rest = []; for (let v = 1; v <= h.par + 9; v++) if (!main.includes(v)) rest.push(v);
+  const more = S.ui.qMore || rest.includes(c.s);
+  let out = `<section class="card pad" id="quick" aria-label="Hole ${hi + 1}, one entry">
+    ${+h.yards > 0 ? '' : `<label class="f inline">Hole plays<input id="q-yds" type="text" inputmode="numeric" autocomplete="off" data-ch="qYds" value=""><span>yards: needed for strokes gained</span></label>`}
+    ${row(`Hole ${hi + 1}: tee shot`, tee.map(([v, l]) => b('qT', v, l, c.t === v)).join(''), tee.length)}
+    ${row(`Club off the tee${c.c && c.cg ? ' <em class="tag alt" id="qGuess">Guess</em>' : ''}`, list.map(k => b('qC', k.id, esc(k.name), c.c === k.id)).join('') + (S.ui.qAll || bag.length <= list.length ? '' : `<button type="button" class="qb" data-act="qAll">More</button>`), 5)}
+    ${row('Penalty, only if there was one', pen('W', 'Water') + pen('O', 'OB, lost') + pen('P', 'Other') + (penCount(c) ? b('qTp', 1, 'Off the tee', c.tp) : ''), penCount(c) ? 4 : 3)}
+    <div class="${c.p === 0 ? 'qoff' : ''}">${row(c.p === 0 ? 'First putt: none, holed from off the green' : 'First putt, feet', FEET.map(f => b('qFp', f, f === 60 ? '60+' : f, c.fp === f)).join(''), 7)}</div>
+    ${row('Putts', [0, 1, 2, 3, 4, 5].map(v => b('qP', v, v, c.p === v)).join(''), 6)}
+    ${row('Score, penalties included', main.map(sc).join('') + (more ? '' : `<button type="button" class="qb" data-act="qMore" aria-label="Other scores">…</button>`) + (more ? rest.map(sc).join('') : ''), more ? 6 : 7)}
+    ${row('Right target, full commitment?', b('qOk', 1, 'Yes', h.ok === 1) + b('qOk', 0, 'No', h.ok === 0), 2)}
+    ${wrong ? `<p class="err" role="alert">${wrong}</p>` : ''}`;
+  if (ha.done) out += `<div class="holed"><div class="res"><span class="big num">${ha.score}</span><span>${scoreName(ha.score - h.par)}</span>${sgChip(ha.sgTot)}</div>
+      <div class="btnrow">${last ? `<button class="btn flag" type="button" data-act="finishRound">Finish round</button>` : `<button class="btn flag" type="button" data-act="hole" data-i="${hi + 1}">Next hole ›</button>`}</div></div>
+      ${ha.two ? `<p class="sub">Strokes gained: ${fmt(ha.two.green)} getting on the green, ${fmt(ha.two.putt)} putting.</p>` : ''}`;
+  out += `<div class="btnrow">${h.card ? (S.ui.confirm === 'qClear' ? `<span>Clear this hole?</span><button class="btn sm danger ghost" type="button" data-act="qClear">Clear</button><button class="btn sm ghost" type="button" data-act="cancel">Keep</button>` : `<button class="btn ghost sm" type="button" data-act="ask" data-v="qClear">Clear this hole</button>`) : `<button class="btn ghost sm" type="button" data-act="logMode" data-v="shot">Log every shot instead</button>`}</div>
+    <p class="sub">${ha.done ? 'Saved. Tap anything to correct it.' : `Tap in any order. ${last ? '' : 'When everything is answered the app moves to the next hole. '}The last question is about every shot on the hole: judge the decision, not where the ball finished.`}</p></section>`;
+  return out;
+}
+/** The same question for a hole logged shot by shot, once it is holed. */
+const okRow = h => `<div class="btnrow" id="okRow"><span class="sub">Right target and full commitment on every shot?</span>${seg('qOk', h.ok == null ? '' : String(h.ok), [['1', 'Yes'], ['0', 'No']])}</div>`;
 
 /* ---------- best shots: the top five of a round and the top ten ever ---------- */
 /** Every shot whose strokes gained is known, from finished holes and holes still in play. Scorecard rounds have no shots. */
@@ -1776,6 +1913,25 @@ function buildCardImport(X, cs) {
   if (!out.rounds.length && !out.problems.length) throw new Error(out.example ? 'Only the example row is filled in. Add your own holes under it, one row per hole.' : `The "${cs.name}" sheet has no holes filled in yet.`);
   return out;
 }
+/** A round logged in this app that is also in the file being imported: the same day and the same holes, with at least 8 in 10 scores equal. It is left
+    out, or every one of its holes would count twice in the stats. */
+function markTwins(out) {
+  out.twin = 0;
+  const own = Object.values(S.rounds).filter(r => !r.example && !isCardRound(r) && hasPlay(r));
+  out.rounds.forEach(x => {
+    if (x.state !== 'fresh') return;
+    const twin = own.some(r => {
+      if (r.date !== x.date) return false;
+      const o = opts(), a = E.analyzeRound(r, base(), o), score = {}, order = [];
+      r.holes.forEach((h, i) => { const s = a.holes[i].done ? a.holes[i].score : null; score[h.cid + '|' + h.n] = s; order.push(s); });
+      const linked = x.holes.some(h => (h.cid + '|' + h.n) in score), got = x.holes.map((h, i) => linked ? score[h.cid + '|' + h.n] : order[i]);
+      const known = got.filter(s => s != null).length, same = got.filter((s, i) => s != null && s === +x.holes[i].card.s).length;
+      return known >= 6 && same >= 0.8 * known;
+    });
+    if (twin) { x.state = 'twin'; out.fresh--; out.twin++; }
+  });
+  return out;
+}
 const problemsHtml = o => (o.problems && o.problems.length) ? `<div class="note"><b>${o.problems.length} thing${o.problems.length > 1 ? 's' : ''} to check in the file</b><ul class="how">${o.problems.slice(0, 8).map(p => `<li>${esc(p)}</li>`).join('')}</ul>${o.problems.length > 8 ? `<p>And ${o.problems.length - 8} more. Fix these and choose the file again to see the rest.</p>` : ''}</div>` : '';
 function vImport() {
   const im = S.ui.imp || { status:'idle' };
@@ -1790,7 +1946,7 @@ function vImport() {
   if (im.status === 'ready') {
     const o = im.out, d0 = o.rounds[0], d1 = o.rounds[o.rounds.length - 1];
     h += `<div class="kv"><div><b>${o.rounds.length}</b><span>${CARD ? 'Rounds' : 'Rounds with hole cards'}</span></div><div><b>${o.holes}</b><span>Holes</span></div><div><b>${o.fresh}</b><span>New</span></div><div><b>${o.changed}</b><span>Changed</span></div><div><b>${o.same}</b><span>Already imported</span></div></div>
-      <p class="sub">${esc(im.name)}: ${d0 ? `${dateLabel(d0.date)} to ${dateLabel(d1.date)}` : 'no rounds'}.${o.skipped ? ` ${o.skipped} score${o.skipped > 1 ? 's' : ''} without a hole-by-hole card will be skipped.` : ''}${o.noYards ? ` ${o.noYards} hole${o.noYards > 1 ? 's have' : ' has'} no yardage, so no strokes gained there.` : ''}${o.courses.length ? ` Adds ${o.courses.length} course${o.courses.length > 1 ? 's' : ''} to your list: ${esc(o.courses.map(c => c.name).join(', '))}.` : ''}${o.example ? ' The example row was skipped.' : ''}</p>${problemsHtml(o)}
+      <p class="sub">${esc(im.name)}: ${d0 ? `${dateLabel(d0.date)} to ${dateLabel(d1.date)}` : 'no rounds'}.${o.skipped ? ` ${o.skipped} score${o.skipped > 1 ? 's' : ''} without a hole-by-hole card will be skipped.` : ''}${o.noYards ? ` ${o.noYards} hole${o.noYards > 1 ? 's have' : ' has'} no yardage, so no strokes gained there.` : ''}${o.courses.length ? ` Adds ${o.courses.length} course${o.courses.length > 1 ? 's' : ''} to your list: ${esc(o.courses.map(c => c.name).join(', '))}.` : ''}${o.example ? ' The example row was skipped.' : ''}${o.twin ? ` ${o.twin} round${o.twin > 1 ? 's' : ''} you logged in this app ${o.twin > 1 ? 'are' : 'is'} left out, so ${o.twin > 1 ? 'they do' : 'it does'} not count twice.` : ''}</p>${problemsHtml(o)}
       <div class="btnrow">${o.fresh + o.changed ? `<button class="btn flag" data-act="grintImport">Import ${o.fresh + o.changed} round${o.fresh + o.changed > 1 ? 's' : ''}</button>` : `<span class="sub">Nothing new to import.</span>`}<button class="btn ghost sm" data-act="grintCancel">Cancel</button></div>`;
   }
   return h + `</section>`;
@@ -1834,13 +1990,29 @@ function cardSplit(G) {
 }
 /** Where the strokes go: only what luck alone does not explain is named. all = [{ t: what the shots were, r: their row }]. */
 function standOut(all, holes) {
-  const js = all.filter(x => x.r.n).map(x => ({ t:x.t, r:x.r, j:E.standing(x.r, holes) })).sort((a, b) => a.r.per18 - b.r.per18);
+  const js = all.filter(x => x.r.n).map(x => ({ t:x.t, r:x.r, u:x.u || 'shots', j:E.standing(x.r, x.holes, x.u ? E.SURE.zq : E.SURE.z) })).sort((a, b) => a.r.per18 - b.r.per18);
   const leaks = js.filter(x => x.j.sure && x.r.per18 < -0.1).slice(0, 3), strong = js.filter(x => x.j.sure && x.r.per18 > 0.1).slice(-2).reverse();
-  const card = (x, c) => `<div class="leak ${c}"><b>${esc(x.t)}</b><span>${fmt(x.r.per18)} per 18 holes, most likely between ${fmt(x.j.lo)} and ${fmt(x.j.hi)}. ${x.r.n} shots.</span></div>`;
+  const card = (x, c) => `<div class="leak ${c}"><b>${esc(x.t)}</b><span>${fmt(x.r.per18)} per 18 holes, most likely between ${fmt(x.j.lo)} and ${fmt(x.j.hi)}. ${x.r.n} ${x.u}.</span></div>`;
   const next = leaks.length ? null : js.find(x => x.r.n >= 5 && x.r.per18 < -0.1);
   return `<section class="card" id="standOut"><h2 class="h2">Where the strokes go</h2>${leaks.length || strong.length ? `<div class="leaks">${leaks.map(x => card(x, 'l')).join('')}${strong.map(x => card(x, 'g')).join('')}</div>` : ''}
-    ${leaks.length ? '' : `<p>No weak spot stands out from luck yet, over ${holes} shot-logged hole${holes === 1 ? '' : 's'}.${next ? ` Costing the most so far: ${esc(next.t.charAt(0).toLowerCase() + next.t.slice(1))}, ${fmt(next.r.per18)} per 18 holes over ${next.r.n} shots. That could still be luck${next.j.need < 400 ? `: about ${next.j.need} more shots like these would settle it` : ''}.` : ''}</p>`}
-    <p class="sub">A part of your game is named here once it has ${E.SURE.n} shots or more and its average is clearly outside what luck gives. Red edge: it costs you strokes. Blue edge: it gains them.</p></section>`;
+    ${leaks.length ? '' : `<p>No weak spot stands out from luck yet, over ${holes} hole${holes === 1 ? '' : 's'} logged in the app.${next ? ` Costing the most so far: ${esc(next.t.charAt(0).toLowerCase() + next.t.slice(1))}, ${fmt(next.r.per18)} per 18 holes over ${next.r.n} ${next.u}. That could still be luck${next.j.need < 400 ? `: about ${next.j.need} more ${next.u} like these would settle it` : ''}.` : ''}</p>`}
+    <p class="sub">A part of your game is named here once it has at least ${E.SURE.n} shots or holes and its average is clearly outside what luck gives. Red edge: it costs you strokes. Blue edge: it gains them.</p></section>`;
+}
+/** Tee clubs and first putts, from holes logged in one entry (and, for the first putts, from shot-logged holes too). */
+function quickTables(G) {
+  const pc = (n, d) => num(100 * n / d, 0) + '%', Q = G.hs.filter(x => x.quick && x.par >= 4 && x.c), by = {};
+  Q.forEach(x => { const k = by[x.c] || (by[x.c] = { n:0, F:0, L:0, R:0, d:0, tp:0, over:0, sg:0, sgN:0 }); k.n++; if (x.dir) { k.d++; if (x.dir !== 'X') k[x.dir]++; } if (x.tp) k.tp++; k.over += x.over; if (x.sg != null) { k.sg += x.sg; k.sgN++; } });
+  const ids = Object.keys(by).sort((a, b) => by[b].n - by[a].n), fp = G.hs.some(x => x.quick && x.fp) ? E.firstPutts(G.hs, base()).filter(f => f.n) : [];
+  return `${ids.length ? `<section class="card" id="teeQuick"><h3 class="h3">Tee clubs on par 4s and 5s</h3>${tbl(['Club','N','Fwy','Left','Right','Pen','± par','SG'], ids.map(c => { const k = by[c]; return [esc(clubName(c)), k.n, k.d ? pc(k.F, k.d) : '–', k.d ? pc(k.L, k.d) : '–', k.d ? pc(k.R, k.d) : '–', pc(k.tp, k.n), fmt(k.over / k.n, 1), k.sgN ? sgChip(k.sg / k.sgN) : '–']; }))}<p class="sub">From holes logged in one entry. N: holes. Pen: penalty off the tee. ± par: average score to par. SG: strokes gained on the whole hole, not the tee shot alone.</p></section>` : ''}
+    ${fp.length ? `<section class="card" id="fpTable"><h3 class="h3">First putts by length</h3>${tbl(['Feet','N','Putts', HL[base()],'1-putt','3-putt'], fp.map(f => [f.label, f.n, f.putts.toFixed(2), f.exp.toFixed(2), num(f.one, 0) + '%', num(f.three, 0) + '%']))}<p class="sub">N: holes. Putts: your average from there, next to the ${esc(E.BASES[base()])} benchmark's.</p></section>` : ''}`;
+}
+/** The golfer's own verdict on the decisions, and what those holes cost. */
+function decisionCard(G) {
+  const d = G.hs.filter(x => x.ok != null && x.sg != null), y = d.filter(x => x.ok), n = d.filter(x => !x.ok); if (!d.length) return '';
+  const g = E.gap(y.map(x => x.sg), n.map(x => x.sg)), few = Math.min(y.length, n.length) < 10;
+  return `<section class="card" id="decisions"><h2 class="h2">Decisions</h2><p>Right target and full commitment on <b>${y.length} of ${d.length}</b> holes (${num(100 * y.length / d.length, 0)}%).</p>
+    ${few ? `<p class="sub">Once there are 10 holes of each kind, this card compares what they cost.</p>` : `<p>Those holes: ${fmt(g.a.per)} strokes each against the benchmark. The others: ${fmt(g.b.per)}. The difference is ${num(Math.abs(g.d), 2)} a hole ${g.d >= 0 ? 'in favour of good decisions' : 'the other way'}, most likely between ${fmt(g.lo)} and ${fmt(g.hi)}. ${g.lo > 0 || g.hi < 0 ? 'Luck alone does not explain it.' : 'Luck could still explain it.'}</p>
+    <p class="sub">Holes are judged after they are played, and a bad result makes a decision look worse than it was, so the real difference is probably smaller.</p>`}</section>`;
 }
 function vStats() {
   let rs = statRounds();
@@ -1857,23 +2029,28 @@ function vStats() {
   h += `<section class="card"><h2 class="h2">Strokes gained per 18 holes</h2><p class="sub">Against the ${esc(bn)} benchmark, over ${G.n} round${G.n > 1 ? 's' : ''} and ${G.holes} holes${nCard ? `. ${nCard} of the rounds ${anySc ? 'are imported scorecards' : 'came from TheGrint'}` : ''}.</p>
     <div class="kv"><div><b>${G.all.n ? fmt(G.all.sg / G.all.n * 18) : '–'}</b><span>Total strokes gained per 18</span></div><div><b>${fmt((G.score - G.par) * k, 1)}</b><span>To par per 18</span></div><div><b>${pc(G.gir, G.girN)}</b><span>Greens in regulation</span></div><div><b>${pc(G.fir, G.firN)}</b><span>Fairways</span></div>
     <div><b>${G.puttN ? num(G.putts / G.puttN * 18, 1) : '–'}</b><span>Putts per 18</span></div><div><b>${num(G.pens * k, 1)}</b><span>Penalty strokes per 18</span></div></div></section>`;
-  h += `<section class="card"><h2 class="h2">By part of the game</h2>${G.shot ? `<p class="sub">From the ${G.shotRounds} round${G.shotRounds > 1 ? 's' : ''} logged shot by shot (${G.shot} hole${G.shot > 1 ? 's' : ''}). Bars to the right are strokes gained, bars to the left are strokes lost.</p>${sgBars(G.sg, ks, 'per 18 holes')}` : ''}${cardSplit(G)}${G.shot ? '' : `<p class="${G.puttN < 9 ? 'empty' : 'sub'}">Log a round shot by shot to ${G.puttN < 9 ? 'see where the strokes go' : 'split the strokes before the green into tee shots, approaches and short game'}. ${CARD ? 'Imported scorecards' : 'Rounds imported from TheGrint'} have no shot distances.</p>`}</section>`;
-  const all = [];
+  h += `<section class="card"><h2 class="h2">By part of the game</h2>${G.shot ? `<p class="sub">From the ${G.shotRounds} round${G.shotRounds > 1 ? 's' : ''} logged shot by shot (${G.shot} hole${G.shot > 1 ? 's' : ''}). Bars to the right are strokes gained, bars to the left are strokes lost.</p>${sgBars(G.sg, ks, 'per 18 holes')}` : ''}${G.hs.some(x => x.quick && x.green != null) ? `<p class="sub">From the ${G.two.n} hole${G.two.n > 1 ? 's' : ''} where the length of the first putt is known, scaled to 18:</p>${sgBars(G.two, 18 / G.two.n, 'per 18 holes', CATS2)}` : ''}${cardSplit(G)}${G.shot ? '' : `<p class="${G.puttN < 9 ? 'empty' : 'sub'}">Log a round shot by shot to ${G.puttN < 9 ? 'see where the strokes go' : 'split the strokes before the green into tee shots, approaches and short game'}. ${CARD ? 'Imported scorecards' : 'Rounds imported from TheGrint'} have no shot distances.</p>`}</section>`;
+  const all = [], hq = G.hs.filter(x => x.quick && x.green != null), nq = hq.length;
   bk.ott.forEach(r => all.push({ t:`Tee shots with ${clubName(r.club) || 'no club recorded'}`, r }));
   bk.app.forEach(r => all.push({ t:`Approach from ${r.label} yds`, r }));
   bk.arg.forEach(r => all.push({ t:`Around the green from ${r.label.toLowerCase()}`, r }));
   bk.putt.forEach(r => all.push({ t:`Putts from ${r.label} ft`, r }));
-  if (all.some(x => x.r.n)) h += standOut(all, G.shot);
+  all.forEach(x => { x.holes = G.shot; });
+  [3, 4, 5].forEach(p => { const xs = hq.filter(x => x.par === p); if (xs.length) all.push({ t:`Getting on the green on par ${p}s`, r:E.rowOf(xs.map(x => x.green), nq), holes:nq, u:'holes' }); });
+  E.firstPutts(hq, base()).forEach(f => { if (f.n) all.push({ t:`Putting from a first putt of ${f.label} feet`, r:E.rowOf(f.xs.map(x => x.putt), nq), holes:nq, u:'holes' }); });
+  if (all.some(x => x.r.n)) h += standOut(all, G.shot + nq);
+  h += decisionCard(G);
   const tk = S.ui.trend;
-  const items = G.rounds.filter(x => tk === 'tot' ? x.a.all.n : x.a.shot).map(x => {
-    const v = tk === 'tot' ? x.a.all.sg / x.a.all.n * 18 : x.a.sg[tk] / x.a.shot * 18;
+  const items = G.rounds.filter(x => tk === 'tot' ? x.a.all.n : tk === 'putt' ? x.a.two.n : x.a.shot).map(x => {
+    const v = tk === 'tot' ? x.a.all.sg / x.a.all.n * 18 : tk === 'putt' ? x.a.two.putt / x.a.two.n * 18 : x.a.sg[tk] / x.a.shot * 18;
     return { x: dateLabel(x.date).replace(/, \d+$/, ''), v, tip:`${dateLabel(x.date)}: ${fmt(v)} per 18 holes (${x.a.done} holes${x.src === 'grint' ? ', TheGrint' : x.src === 'card' ? ', scorecard' : ''})` };
   });
   h += `<section class="card"><div class="btnrow"><h2 class="h2">Round by round</h2><span class="grow"></span>${seg('trend', tk, [['tot','Total'],['ott','Tee'],['app','Approach'],['arg','Short'],['putt','Putting']])}</div>
-    ${items.length ? `<div class="chartbox">${divBarsSvg(items)}</div><p class="sub">Each bar is one round, scaled to 18 holes, oldest on the left.${tk === 'tot' ? '' : ' Only shot-logged rounds have this split.'}</p>` : `<p class="empty">No shot-logged rounds in this filter yet.</p>`}</section>`;
+    ${items.length ? `<div class="chartbox">${divBarsSvg(items)}</div><p class="sub">Each bar is one round, scaled to 18 holes, oldest on the left.${tk === 'tot' ? '' : tk === 'putt' ? ' Only holes with the length of the first putt count here.' : ' Only shot-logged rounds have this split.'}</p>` : `<p class="empty">No shot-logged rounds in this filter yet.</p>`}</section>`;
   const mk = E.MAKE[base()], sgc = r => sgChip(r.per), T = G.tee;
   h += `<div class="cols">${T.n ? `<section class="card"><h3 class="h3">Tee shots on par 4s and 5s, all rounds</h3><div class="kv"><div><b>${pc(T.F, T.n)}</b><span>Fairway</span></div><div><b>${pc(T.L, T.n)}</b><span>Missed left</span></div><div><b>${pc(T.R, T.n)}</b><span>Missed right</span></div><div><b>${T.n}</b><span>Tee shots</span></div></div></section>` : ''}
     ${bk.ott.length ? `<section class="card"><h3 class="h3">Off the tee by club</h3>${tbl(['Club','Shots','SG / shot','Fairway','Penalty','Miss L','Miss R'], bk.ott.map(r => [esc(clubName(r.club) || '–'), r.n, sgc(r), num(r.fw, 0) + '%', num(r.pen, 0) + '%', num(r.left, 0) + '%', num(r.right, 0) + '%']))}</section>` : ''}
+    ${quickTables(G)}
     ${bk.app.some(r => r.n) ? `<section class="card"><h3 class="h3">Approach by distance</h3>${tbl(['Yards','Shots','SG / shot','On green','Avg leave'], bk.app.filter(r => r.n).map(r => [r.label, r.n, sgc(r), num(r.green, 0) + '%', num(r.prox, 0) + ' ft']))}</section>` : ''}
     ${bk.arg.length ? `<section class="card"><h3 class="h3">Around the green, inside ${o.argYards} yds</h3>${tbl(['Lie','Shots','SG / shot','Up-and-down','Avg leave'], bk.arg.map(r => [r.label, r.n, sgc(r), num(r.ud, 0) + '%', num(r.prox, 0) + ' ft']))}</section>` : ''}
     ${bk.putt.some(r => r.n) ? `<section class="card"><h3 class="h3">Putting by length</h3>${tbl(['Feet','Putts','SG / putt','Made', bn + ' makes'], bk.putt.filter(r => r.n).map(r => [r.label, r.n, sgc(r), num(r.made, 0) + '%', mk[r.band] + '%']))}</section>` : ''}</div>`;
@@ -1903,7 +2080,8 @@ function holeHistory(cid) {
       x.n++; x.over += ha.score - h.par; x.pens += ha.pens; x.t5 += ha.t5.filter(Boolean).length; if (ha.score >= h.par + 2) x.dbl++;
       if (!ha.card || ha.sgTot != null) { x.sg += ha.sg.tot; x.sgN++; }
       if (ha.teeDir) { x.tee.n++; x.tee[ha.teeDir]++; }
-      if (h.par >= 4 && h.shots[0]) { const c = h.shots[0].c || ''; const k = x.clubs[c] || (x.clubs[c] = { n:0, sg:0, fw:0, pen:0, over:0 }); k.n++; k.sg += ha.shots[0].sg; if (ha.fir) k.fw++; if (h.shots[0].p) k.pen++; k.over += ha.score - h.par; }
+      const q = ha.card ? h.card : null, s0 = h.shots[0];
+      if (h.par >= 4 && (s0 || (q && q.c))) { const c = (q ? q.c : s0.c) || ''; const k = x.clubs[c] || (x.clubs[c] = { n:0, sg:0, sgN:0, fw:0, pen:0, over:0 }); k.n++; if (s0) { k.sg += ha.shots[0].sg; k.sgN++; } if (ha.fir) k.fw++; if (q ? q.tp : s0.p) k.pen++; k.over += ha.score - h.par; }
     });
   });
   return m;
@@ -1940,7 +2118,7 @@ function vCourses() {
           if (hs) {
             const cl = Object.entries(hs.clubs);
             row += `<div class="kv"><div><b>${hs.n}</b><span>Times played</span></div><div><b>${fmt(hs.over / hs.n, 1)}</b><span>Avg to par</span></div><div><b>${hs.sgN ? fmt(hs.sg / hs.sgN) : '–'}</b><span>SG per play</span></div><div><b>${hs.dbl}</b><span>Doubles or worse</span></div><div><b>${hs.pens}</b><span>Penalty strokes</span></div>${hs.tee.n ? `<div><b>${num(100 * hs.tee.F / hs.tee.n, 0)}%</b><span>Fairway</span></div><div><b>${num(100 * hs.tee.L / hs.tee.n, 0)}%</b><span>Missed left</span></div><div><b>${num(100 * hs.tee.R / hs.tee.n, 0)}%</b><span>Missed right</span></div>` : ''}</div>`;
-            if (cl.length) row += tbl(['Tee club','Plays','Tee shot SG','Fairway','Penalty','Avg to par'], cl.sort((a, b) => b[1].n - a[1].n).map(([c, k]) => [esc(clubName(c) || '–'), k.n, sgChip(k.sg / k.n), num(100 * k.fw / k.n, 0) + '%', num(100 * k.pen / k.n, 0) + '%', fmt(k.over / k.n, 1)]));
+            if (cl.length) row += tbl(['Tee club','Plays','Tee shot SG','Fairway','Penalty','Avg to par'], cl.sort((a, b) => b[1].n - a[1].n).map(([c, k]) => [esc(clubName(c) || '–'), k.n, k.sgN ? sgChip(k.sg / k.sgN) : '–', num(100 * k.fw / k.n, 0) + '%', num(100 * k.pen / k.n, 0) + '%', fmt(k.over / k.n, 1)]));
           } else row += `<p class="sub">No rounds logged on this hole yet.</p>`;
           row += `<div class="btnrow"><button class="btn ghost sm" data-act="planHole" data-n="${n}">Work out the aim point</button>${MAPS ? `<button class="btn ghost sm" data-act="mapEd" data-cid="${esc(cur.id)}" data-n="${n}">${geoOf(x) ? 'Edit on the map' : 'Put on the map'}</button>` : ''}</div></div>`;
         }
@@ -2215,6 +2393,10 @@ function vGuide() {
   const preset = AB[ab.i] || AB[0], A = abSide('A', preset.an), B = abSide('B', preset.bn);
   let h = `<section class="card"><h2 class="h2">Guide</h2><p class="sub">Three sandboxes for seeing how each input moves the numbers, then a practice mode for trying things in the rest of the app. Nothing on this page touches your rounds. Everything here is measured against the ${esc(bn)} benchmark: change it in the header and every number moves with it.</p></section>`;
 
+  h += `<section class="card"><h2 class="h2">Two ways to log a round</h2>
+    <ul class="how"><li><b>One entry per hole.</b> Once the hole is over, about seven taps: where the tee shot finished, the first putt's length, putts, score, and whether you picked the right target and committed. The app fills in the tee club as a guess for you to correct, and moves to the next hole when everything is answered.</li>
+    <li><b>Every shot.</b> Club, lie and distance for each shot. More taps, and it shows which part of your game before the green costs the strokes.</li>
+    <li>You choose when you start a round, and can switch on any hole you have not touched yet. One round can hold both.</li></ul></section>`;
   h += mapGuide();
   h += `<section class="card"><h2 class="h2">One shot</h2>
     <p class="sub">A shot's strokes gained is what the benchmark expected before it, minus what it expects after, minus the stroke you played. Set a shot and drag the sliders.</p>
@@ -2269,6 +2451,9 @@ function vGuide() {
     ['2 putts, 3 putts', 'Shot pad, on the green', "Ends the hole with that many putts from here. If the next putt's length is typed it is used; a putt with no length counts in the score and the putts, and its strokes gained is added to the putt before it. It has no row in Putting by length."],
     ['Hole plays X yards today', 'First shot of a hole', "The tee shot's strokes gained and the hole's total."],
     ['OB or lost: re-hit', 'Shot pad', 'Adds a penalty stroke and puts the ball back where it was, so that shot scores −2.00.'],
+    ['One entry per hole', 'New round, or the shot pad on an untouched hole', "After the hole: tee result, club, first putt's length, putts, score and one question. It gives total strokes gained, split into getting on the green and putting, plus tee clubs, first putts, greens, fairways, penalties and hole history. It cannot split approaches from the short game: that needs every shot."],
+    ["First putt's length", 'One entry per hole', 'Your putting is measured against what the benchmark needs from that length, so a long first putt counts against the shots before it and not against your putting. Tap the nearest length.'],
+    ['Right target and full commitment', 'After each hole', 'The Decisions card in Stats: how often you say yes, and what those holes cost next to the others. It never changes strokes gained.'],
     ['Benchmark', 'Header', 'Every strokes-gained number. Scores, greens, fairways and putts do not change.'],
     ['Around the green starts inside', 'Setup', 'Which shots count as Approach and which as Around green.'],
     ['Tiger 5 scoring-club distance', 'Setup', 'Which bogeys count as a mistake with a scoring club in hand.'],
@@ -2411,16 +2596,19 @@ function aimBar(a) {
     ${a.moved ? `<button type="button" class="btn ghost sm" data-act="aimBest">${a.inReach ? 'Best spot' : 'Reset aim'}</button>` : ''}${a.teeShot ? `<button type="button" class="btn ghost sm" data-act="aimSave">Save as this hole's plan</button>` : ''}</div>
     <p class="sub" id="mapNote">Drag the cross, or tap the photo, to move the aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: 19 in 20. Turn Aim off to mark the ball.</p></div>`;
 }
+/** One entry per hole: a tap on the photo measures to that spot. Nothing is saved. */
+const measOf = (r, hi) => S.ui.meas && S.ui.meas.key === `${r.id}:${hi}` ? S.ui.meas : null;
 function playModel(r, hi) {
   const h = r.holes[hi], x = holeDef(h), geo = geoOf(x); if (!geo) return null;
   const tee = teeOf(h, geo), pin = pinOf(h, geo), p = S.ui.pad, a = aimState(r, hi, geo), good = q => q && SLMap.ok(q) ? q : null;
   // The ball's journey: tee, then where each shot finished. A putt nobody marked is skipped, so the line still runs to the flag.
+  const quick = quickOn(r, h), meas = quick && measOf(r, hi);
   const pts = [tee], lab = [0], add = (q, lie, n) => { q = good(q); if (q || lie !== 'grn') { pts.push(q); lab.push(n); } };
   h.shots.forEach((s, i) => { if (i) add(s.g, s.lie, i); });
   if (h.done) { pts.push(pin); lab.push(0); } else if (h.shots.length && h.next) add(h.next.g, h.next.lie, h.shots.length);
   const dots = pts.map((q, k) => q && lab[k] > 0 ? [q, lab[k]] : null).filter(Boolean);
   return { key:`play:${r.id}:${hi}:${h.shots.length}:${h.done ? 1 : 0}`, mode:'play', fit: h.shots.length && !h.done ? 'shot' : 'hole', tee, teeDrag:!h.done, green:geo.g, flag:pin, flagDrag:!h.done, path:pts, dots,
-    ball: !h.done && p && good(p.g), from: h.done ? null : spotOf(h, geo), aim: a ? { from:a.from, pt:a.pt, sx:a.sx, sy:a.sy } : null, planAim: !h.shots.length && x.plan ? good(x.plan.ag) : null, center: tee || pin };
+    ball: quick ? meas && good(meas.ll) : !h.done && p && good(p.g), from: h.done ? null : spotOf(h, geo), aim: a ? { from:a.from, pt:a.pt, sx:a.sx, sy:a.sy } : null, planAim: !h.shots.length && x.plan ? good(x.plan.ag) : null, center: tee || pin };
 }
 function mapPanel(r, hi) {
   if (!MAPS) return '';
@@ -2428,7 +2616,7 @@ function mapPanel(r, hi) {
   if (!geo) return `<div class="note maphint"><span>Hole ${h.n} is not on the map yet. Mark its tee and green once to get distances and shot pins.</span><button type="button" class="btn ghost sm" data-act="mapEd" data-cid="${esc(h.cid)}" data-n="${h.n}" data-back="1">Map this hole</button></div>`;
   const a = aimState(r, hi, geo);
   return `<div class="fcb" id="fcb"></div><div class="mapwrap"><div class="mapslot" id="mapSlot"></div>
-    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done || liveRound(r) ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : ''}`;
+    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done || liveRound(r) ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}${quickOn(r, h) && !h.done ? '<button type="button" class="logb" data-act="qGo">Log</button>' : ''}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : quickOn(r, h) && !h.done ? `<p class="note" id="measMsg" hidden></p><p class="sub" id="mapNote">Tap the photo to measure to any spot. Tees moved today? Drag the T.</p>${h.tg ? '<div class="btnrow"><button type="button" class="btn ghost sm" data-act="resetTee">Reset the tee</button></div>' : ''}` : ''}`;
 }
 /** The numbers that move as you walk: written straight into the page on every GPS fix, without redrawing the screen. */
 function liveMap() {
@@ -2439,6 +2627,11 @@ function liveMap() {
     : tap ? `<button type="button" data-act="gpsFix" title="Battery saver: tap for a GPS position">${fx ? acc : 'Get GPS'}</button>` : fx ? `<span>${acc}</span>` : `<span>GPS<b>…</b></span>`;
   const box = $('#fcb'), r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!box || !geo) return;
   const c = SLMap.centroid(geo.g), near = fx && SLMap.dist(fx.ll, c) < 900, p = S.ui.pad;
+  const mm = $('#measMsg'), ms = mm && measOf(r, S.ui.hole);
+  if (mm) {
+    const a = near ? fx.ll : teeOf(h, geo); mm.hidden = !(ms && a);
+    if (ms && a) mm.textContent = `The pin is ${yds(SLMap.dist(a, ms.ll))} yards from ${near ? 'you' : 'the tee'} and ${yds(SLMap.dist(ms.ll, pinOf(h, geo)))} from ${h.pin ? 'the flag' : 'the middle of the green'}.`;
+  }
   const from = near ? fx.ll : (!h.done && p && p.g) || (h.done ? null : spotOf(h, geo));
   if (!from) { box.innerHTML = ''; return; }
   const age = near ? Math.floor((Date.now() - fx.t) / 10000) * 10 : 0;
@@ -2465,6 +2658,7 @@ function setTee(r, h, geo, ll) {
   h.tg = ll;
   const a = S.ui.aim; if (a && a.on && a.src === 'spot' && !h.shots.length) { a.from = ll; a.pt = null; }
   if (h.shots.length) return 'Tee moved for this round.';
+  if (quickOn(r, h)) { if (h.par !== 3) return 'Tee moved for this round.'; h.ty = Math.round(SLMap.dist(ll, pinOf(h, geo))); return `Tee moved for this round. The hole now plays ${h.ty} yards.`; }
   if (h.par === 3) { const y = yds(SLMap.dist(ll, pinOf(h, geo))), p = padFor(r, S.ui.hole); p.d0 = y; resuggest(h, p); return `Tee moved for this round. The hole now plays ${y} yards.`; }
   return 'Tee moved for this round. If the hole plays longer or shorter today, change Hole plays below.';
 }
@@ -2475,14 +2669,15 @@ const PLAY_H = {
     if (d < 40 || d > 800) { render(); say('The tee has to stay on this hole, off the green.'); return; }
     const note = setTee(r, h, geo, ll); touchRound(S.ui.roundId); render(); say(note);
   },
-  tap: ll => { const r = curRound(), h = curHole(); if (!r || !h || h.done) return; const a = S.ui.aim; if (a && a.on && a.key === `${r.id}:${S.ui.hole}:${h.shots.length}`) { a.pt = ll; render(); } else setBall(ll); },
-  ballMove: ll => setBall(ll),
+  tap: ll => { const r = curRound(), h = curHole(); if (!r || !h || h.done) return; const a = S.ui.aim; if (a && a.on && a.key === `${r.id}:${S.ui.hole}:${h.shots.length}`) { a.pt = ll; render(); } else if (quickOn(r, h)) PLAY_H.ballMove(ll); else setBall(ll); },
+  ballMove: ll => { const r = curRound(), h = curHole(); if (r && h && quickOn(r, h)) { S.ui.meas = { key:`${r.id}:${S.ui.hole}`, ll }; render(); } else setBall(ll); },
   aimMove: ll => { if (S.ui.aim) { S.ui.aim.pt = ll; render(); } },
   flagMove: ll => {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo) return;
     if (SLMap.dist(ll, SLMap.centroid(geo.g)) > 45) { render(); say('The flag has to stay on the green.'); return; }
     h.pin = ll;
-    if (!h.shots.length && h.par === 3 && h.tg) { const p = padFor(curRound(), S.ui.hole); p.d0 = yds(SLMap.dist(h.tg, ll)); resuggest(h, p); }          // a par 3 with today's tee marked plays tee to flag
+    if (quickOn(curRound(), h)) { if (h.par === 3 && h.tg) h.ty = Math.round(SLMap.dist(h.tg, ll)); }
+    else if (!h.shots.length && h.par === 3 && h.tg) { const p = padFor(curRound(), S.ui.hole); p.d0 = yds(SLMap.dist(h.tg, ll)); resuggest(h, p); }          // a par 3 with today's tee marked plays tee to flag
     touchRound(S.ui.roundId);
     const p = S.ui.pad; if (p && p.g) setBall(p.g); else render();
   },
@@ -2648,6 +2843,7 @@ function mapGuide() {
     <li><b>Pick an aim, in a round that does not count for your handicap.</b> Tap Aim to draw your shot pattern for the club. Drag the cross until the rings sit clear of trouble. Inside reach of the green, the app starts you on the spot with the lowest expected score.</li>
     <li><b>Mark each shot.</b> Walk to the ball and tap Mark ball here. The distance left fills in by itself. Pick the club and the lie, then Save shot. On the green, type the feet.</li>
     <li><b>Entering a round afterwards?</b> Tap the photo where each shot finished instead.</li></ol>
+    <p class="sub"><b>Logging one entry per hole?</b> The photo and its distances work the same, and a tap on it measures to that spot. There is nothing to mark.</p>
     <p class="sub">GPS on a phone is good to about 5 yards in the open and worse under trees. Putts are too short for it, which is why the green asks for feet.</p>
     <p class="sub">Battery running low? Set GPS updates to Battery saver, at the bottom of the hole screen or in Setup: the GPS then wakes only when you tap Mark ball here, Me or the GPS button on the photo.</p></section>`;
 }
@@ -2767,12 +2963,29 @@ function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confi
 const ACT = {
   go: el => go(el.dataset.view),
   openRound: el => { S.ui.bkOk = ''; S.ui.roundId = el.dataset.id; const r = curRound(); const i = r.holes.findIndex(h => !h.done); S.ui.hole = i < 0 ? 0 : i; S.ui.pad = null; S.ui.editShot = null; render(); window.scrollTo(0, 0); },
+  nrLog: el => { S.ui.nr.log = el.dataset.v; setLogPref(el.dataset.v); render(); },
+  logMode: el => { const r = curRound(), h = curHole(); if (!r) return; if (el.dataset.v === 'hole') r.log = 'hole'; else delete r.log; setLogPref(el.dataset.v); S.ui.pad = null; S.ui.meas = null; if (h && h.card && !h.card.s && h.ok == null && el.dataset.v === 'shot') delete h.card; touchRound(r.id); render(); },
+  qT: el => quickEdit((c, h) => { const v = +el.dataset.v; c.t = c.t === v ? 0 : v; if (c.t && !c.c) { c.c = teeGuess(curRound(), h); if (c.c) c.cg = 1; } else if (!c.t && c.cg) { delete c.c; delete c.cg; } }),
+  qC: el => quickEdit(c => { const v = el.dataset.v; if (c.c === v && !c.cg) delete c.c; else c.c = v; delete c.cg; }),
+  qPen: el => quickEdit(c => { const v = el.dataset.v, all = String(c.pen || ''), n = all.split(v).length - 1; c.pen = all.split(v).join('') + v.repeat((n + 1) % 3); if (!c.pen) delete c.tp; }),
+  qTp: () => quickEdit(c => { if (c.tp) delete c.tp; else c.tp = 1; }),
+  qFp: el => quickEdit(c => { const v = +el.dataset.v; if (c.fp === v) delete c.fp; else { c.fp = v; if (c.p === 0) c.p = null; } }),
+  qP: el => quickEdit(c => { const v = +el.dataset.v; c.p = c.p === v ? null : v; if (c.p === 0) delete c.fp; }),
+  qS: el => quickEdit(c => { const v = +el.dataset.v; c.s = c.s === v ? 0 : v; }),
+  qOk: el => { const h = curHole(), v = +el.dataset.v; if (!h) return; const set = () => { if (h.ok === v) delete h.ok; else h.ok = v; }; if ((h.shots || []).length) { set(); touchRound(S.ui.roundId); render(); } else quickEdit(set); },
+  qGo: () => { const q = $('#quick'); if (q) q.scrollIntoView({ block:'start' }); },
+  qAll: () => { S.ui.qAll = true; render(); }, qMore: () => { S.ui.qMore = true; render(); },
+  qClear: () => { const h = curHole(); if (!h || !h.card) return; delete h.card; delete h.ok; h.done = false; S.ui.confirm = null; touchRound(S.ui.roundId); render(); },
   nrPost: el => { S.ui.nr.post = el.dataset.v === '1'; try { localStorage.setItem(POST_K, el.dataset.v); } catch (e) { /* not kept: asked again next time */ } render(); },
   roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); },
   roundOver: () => { const r = roundOn(); if (r) { r.over = 1; touchRound(r.id); } render(); },
   roundFree: () => { const r = roundOn(); if (r) { r.post = false; S.ui.pad = null; touchRound(r.id); } render(); },
   closeRound: () => { S.ui.roundId = null; S.ui.confirm = null; render(); window.scrollTo(0, 0); },
-  hole: el => { const r = curRound(), i = +el.dataset.i; if (!r || i < 0 || i >= r.holes.length) return; S.ui.hole = i; S.ui.pad = null; S.ui.editShot = null; render(); },
+  hole: el => {
+    const r = curRound(), i = +el.dataset.i, from = el.closest('#advNote') ? 'note' : el.closest('#quick') ? 'card' : ''; if (!r || i < 0 || i >= r.holes.length) return;
+    S.ui.hole = i; S.ui.pad = null; S.ui.editShot = null; S.ui.adv = null; S.ui.confirm = null; S.ui.qAll = S.ui.qMore = false; render();
+    if (from === 'card') window.scrollTo(0, 0); else if (from === 'note' && $('#quick')) $('#quick').scrollIntoView({ block:'start' });
+  },
   padLie: el => {
     const p = S.ui.pad; if (!p) return; const was = p.lie; p.lie = el.dataset.v; p.err = '';
     guessClub(curRound(), curHole(), p);
@@ -2864,7 +3077,7 @@ const ACT = {
     const im = S.ui.imp; if (!im || im.status !== 'ready') return;
     const o = im.out; let n = 0;
     if (o.courses.length) { o.courses.forEach(c => { if (!courseById(c.id)) S.courses.list.push(c); }); touchCourses(); }
-    o.rounds.forEach(r => { if (r.state === 'same') return; const x = Object.assign({}, r); delete x.state; S.rounds[x.id] = x; touchRound(x.id); n++; });
+    o.rounds.forEach(r => { if (r.state === 'same' || r.state === 'twin') return; const x = Object.assign({}, r); delete x.state; S.rounds[x.id] = x; touchRound(x.id); n++; });
     S.ui.imp = { status:'done', msg:`Imported ${n} round${n === 1 ? '' : 's'}${o.kind === 'card' ? '' : ' from TheGrint'}${o.courses.length ? ` and added ${o.courses.length} course${o.courses.length > 1 ? 's' : ''}` : ''}. They are in Rounds, Stats and each hole's history in Courses.` };
     render();
   },
@@ -2935,13 +3148,14 @@ const CH = {
       const X = await loadXlsx(), wb = X.read(await f.arrayBuffer(), { type:'array' });
       const cs = findCardSheet(X, wb);
       if (!cs && CARD && !wb.SheetNames.some(n => nk(n) === 'holes')) throw new Error('This file has no sheet with Hole and Score columns. Save the template, fill it in and choose it here.');
-      S.ui.imp = { status:'ready', out: cs ? buildCardImport(X, cs) : buildImport(X, wb), name:f.name };
+      S.ui.imp = { status:'ready', out: markTwins(cs ? buildCardImport(X, cs) : buildImport(X, wb)), name:f.name };
     } catch (e) {
       S.ui.imp = { status:'error', msg: e && e.message === 'load' ? "Couldn't load the spreadsheet reader. Check your connection and choose the file again." : (e && e.message) || 'That file could not be read.' };
     }
     render();
   },
   nr: el => { S.ui.nr[el.dataset.k] = el.value; if (el.dataset.k === 'date') S.ui.nr.auto = ''; render(); },
+  qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } render(); },
   padD0: () => { const h = curHole(), p = S.ui.pad; if (h && p && h.par === 3 && p.cAuto) { resuggest(h, p); render(); } },
   edD: el => { const v = pf(el.value), t = finishRef(+el.dataset.i); if (t && v > 0) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
   edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
@@ -2970,7 +3184,7 @@ const SUB = {
   newRound: () => {
     const nr = S.ui.nr, segs = [[nr.c1, nr.t1], [nr.c2, nr.t2]].filter(x => courseById(x[0]));
     if (!segs.length) return;
-    const r = { id:uid(), date:roundDate(nr), createdAt:Date.now(), updatedAt:0, notes:'', post:nrPost(), segs:[], holes:[] };
+    const r = { id:uid(), date:roundDate(nr), createdAt:Date.now(), updatedAt:0, notes:'', post:nrPost(), segs:[], holes:[] }; if (nrLog() === 'hole') r.log = 'hole';
     segs.forEach(([cid, tn]) => {
       const c = courseById(cid), tee = c.tees.find(t => t.name === tn) || c.tees[0] || { name:'', yards:[] };
       r.segs.push({ courseId:cid, name:c.name, tee:tee.name });
@@ -3041,9 +3255,9 @@ Object.assign(ACT, {
   },
   resetTee: () => {
     const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || !h.tg) return;
-    delete h.tg;
+    delete h.tg; delete h.ty;
     const a = S.ui.aim; if (a && a.on && a.src === 'spot' && !h.shots.length) { a.from = teeOf(h, geo); a.pt = null; }
-    if (!h.shots.length && h.par === 3) { const p = padFor(r, S.ui.hole); p.d0 = String(startPos(h).d || ''); resuggest(h, p); }
+    if (!quickOn(r, h) && !h.shots.length && h.par === 3) { const p = padFor(r, S.ui.hole); p.d0 = String(startPos(h).d || ''); resuggest(h, p); }
     touchRound(S.ui.roundId); render();
   },
   aimToggle: () => {

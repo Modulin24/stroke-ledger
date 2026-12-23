@@ -294,6 +294,8 @@ const SGE = (() => {
   const cdf = z => 0.5 * (1 + erf(z / Math.SQRT2));
 
   /** Tee shot: lateral corridor model. Returns expected score by aim offset (yards right of fairway centre). side: how far right of the aim the shots sit. */
+  /** What a shot costs on average when out of bounds means the same shot again. Never less than 1 in 100 stays in play, or the sum has no end. */
+  const again = (cost, pOb) => cost / Math.max(0.01, 1 - pOb);
   function teePlan(p, base) {
     const rem = Math.max(20, p.len - p.total), half = p.fw / 2, sg = Math.max(1, p.sigma), side = p.side || 0;
     const E = { fwy: expected('fwy', rem, base), rgh: expected('rgh', rem, base), rec: expected('rec', rem, base),
@@ -312,7 +314,7 @@ const SGE = (() => {
         if (z.t === 'fwy') pFw += pr;
         if (z.t === 'pen') pPen += pr;
       }
-      const v = (1 + pOb + sum) / (1 - pOb);
+      const v = again(1 + pOb + sum, pOb);
       const pt = { a, v, fw: pFw, bad: pOb + pPen };
       curve.push(pt);
       if (!best || v < best.v - 1e-9) best = pt;
@@ -343,7 +345,7 @@ const SGE = (() => {
         if (r.t === 'ob') { pOb += w; pBad += w; } else sum += w * r.e;
         if (r.t === 'grn') pGreen += w; else if (r.t === 'pen') pBad += w; else if (r.t === 'snd') pSand += w;
       }
-      return { ax, ay, v: (1 + pOb + sum) / (1 - pOb), green: pGreen, bad: pBad, sand: pSand };
+      return { ax, ay, v: again(1 + pOb + sum, pOb), green: pGreen, bad: pBad, sand: pSand };
     };
     let best = null;
     for (let ax = -4 - Math.max(0, Math.round(side)); ax <= p.gw + 4 - Math.min(0, Math.round(side)); ax++) for (let ay = -4; ay <= p.gd + 4; ay++) {

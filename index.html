@@ -658,6 +658,8 @@ const SGE = (() => {
   const cdf = z => 0.5 * (1 + erf(z / Math.SQRT2));
 
   /** Tee shot: lateral corridor model. Returns expected score by aim offset (yards right of fairway centre). side: how far right of the aim the shots sit. */
+  /** What a shot costs on average when out of bounds means the same shot again. Never less than 1 in 100 stays in play, or the sum has no end. */
+  const again = (cost, pOb) => cost / Math.max(0.01, 1 - pOb);
   function teePlan(p, base) {
     const rem = Math.max(20, p.len - p.total), half = p.fw / 2, sg = Math.max(1, p.sigma), side = p.side || 0;
     const E = { fwy: expected('fwy', rem, base), rgh: expected('rgh', rem, base), rec: expected('rec', rem, base),
@@ -676,7 +678,7 @@ const SGE = (() => {
         if (z.t === 'fwy') pFw += pr;
         if (z.t === 'pen') pPen += pr;
       }
-      const v = (1 + pOb + sum) / (1 - pOb);
+      const v = again(1 + pOb + sum, pOb);
       const pt = { a, v, fw: pFw, bad: pOb + pPen };
       curve.push(pt);
       if (!best || v < best.v - 1e-9) best = pt;
@@ -707,7 +709,7 @@ const SGE = (() => {
         if (r.t === 'ob') { pOb += w; pBad += w; } else sum += w * r.e;
         if (r.t === 'grn') pGreen += w; else if (r.t === 'pen') pBad += w; else if (r.t === 'snd') pSand += w;
       }
-      return { ax, ay, v: (1 + pOb + sum) / (1 - pOb), green: pGreen, bad: pBad, sand: pSand };
+      return { ax, ay, v: again(1 + pOb + sum, pOb), green: pGreen, bad: pBad, sand: pSand };
     };
     let best = null;
     for (let ax = -4 - Math.max(0, Math.round(side)); ax <= p.gw + 4 - Math.min(0, Math.round(side)); ax++) for (let ay = -4; ay <= p.gd + 4; ay++) {
@@ -1238,9 +1240,14 @@ const S = {
 // Saved data and backup files are tidied before use: numbers are made numbers, so nothing typed into a file can end up in the page as code.
 const nz = (v, d = 0) => { const n = +v; return v == null || v === '' || !isFinite(n) ? d : n; };
 const objs = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object');
+// The most each number box takes, in yards. Past these it is a slip of the thumb (1300 for 130), and looking for the best aim over ground that size locks the screen.
+const MOST = { carry:400, total:400, lat:80, depth:80, side:60, gw:80, gd:80, px:80, py:80, dist:700, len:900, fw:200, l1:200, r1:200 };
+/** The number typed in box k, or was (what the box held) when it is not a number that box takes. */
+const typed = (k, t, was) => { const v = pf(t); return v >= 0 && v <= MOST[k] ? v : was; };
+const within = (k, v) => Math.max(k === 'side' ? -MOST[k] : 0, Math.min(MOST[k], nz(v)));          // the same limits for a bag that comes from a file
 function normSettings(s) {
   const d = defSettings(), b = objs(s && s.bag); s = Object.assign({}, d, s || {});
-  s.bag = b.length ? b.map(c => Object.assign({}, c, { id:String(c.id || uid()), name:String(c.name || 'Club'), carry:nz(c.carry), total:nz(c.total), lat:nz(c.lat), depth:nz(c.depth), side:nz(c.side) })) : d.bag;
+  s.bag = b.length ? b.map(c => Object.assign({}, c, { id:String(c.id || uid()), name:String(c.name || 'Club'), carry:within('carry', c.carry), total:within('total', c.total), lat:within('lat', c.lat), depth:within('depth', c.depth), side:within('side', c.side) })) : d.bag;
   if (!E.BASES[s.baseline]) s.baseline = 'h10';
   s.argYards = +s.argYards || 50; s.wedgeYards = +s.wedgeYards || 150;
   return s;
@@ -2232,10 +2239,13 @@ const hazOf = geo => (geo && Array.isArray(geo.h) ? geo.h : []).filter(SLMap.okH
 /** Strokes still needed from a lie and a distance to the flag, for the aim searches. */
 const priceOf = b => (lie, d) => lie === 'grn' ? E.expected('grn', Math.max(1, d * 3), b) : E.expected(lie, Math.max(1, d), b);
 /** The pattern of a club for a shot of d yards: the bag's ± and usual miss, smaller for a part shot and wider from a poor lie. */
-function patternOf(k, d, mult = 1) { const s = Math.max(0.6, d / (reachOf(k) || 1)); return { sx: Math.max(2, (+k.lat || 10) * mult * s), sy: Math.max(2, (+k.depth || 9) * mult * s), side: (+k.side || 0) * s }; }
+function patternOf(k, d, mult = 1) {
+  const reach = k ? reachOf(k) : 0, s = reach > 0 ? Math.min(2, Math.max(0.6, d / reach)) : 1, size = (v, or) => Math.min(90, Math.max(2, (+v || or) * mult * s));
+  return { sx: size(k && k.lat, 10), sy: size(k && k.depth, 9), side: ((k && +k.side) || 0) * s };
+}
 const sideText = v => !v ? '0' : `${Math.abs(v)} ${v > 0 ? 'R' : 'L'}`;
 /** "9 R", "9r", "-9" and "4 left" typed as a usual miss: yards, right is plus. Null for anything else. */
-function readSide(t) { const m = /^\s*([-−]?)\s*(\d+(?:[.,]\d+)?)\s*(r|right|l|left)?\s*$/i.exec(String(t)); if (!m) return String(t).trim() === '' ? 0 : null; const v = Math.min(60, pf(m[2])), l = /^l/i.test(m[3] || '') || (!m[3] && !!m[1]); return Math.round(l ? -v : v) || 0; }
+function readSide(t) { const m = /^\s*([-−]?)\s*(\d+(?:[.,]\d+)?)\s*(r|right|l|left)?\s*$/i.exec(String(t)); if (!m) return String(t).trim() === '' ? 0 : null; const v = Math.min(MOST.side, pf(m[2])), l = /^l/i.test(m[3] || '') || (!m[3] && !!m[1]); return Math.round(l ? -v : v) || 0; }
 const pctText = v => v >= 0.005 && v < 0.01 ? 'under 1%' : `${num(100 * v, 0)}%`;
 /** What can go wrong from an aim, in words: "8% in water, 2% out of bounds". */
 const riskText = p => [[p.w, 'in water'], [p.o, 'out of bounds'], [p.rec, 'in trees'], [p.snd, 'in sand']].filter(x => x[0] >= 0.005).map(x => `${pctText(x[0])} ${x[1]}`).join(', ');
@@ -2398,9 +2408,7 @@ function vAim() {
   const bag = S.settings.bag.filter(c => +c.carry > 0);
   const auto = nearestClub(a.lie === 'tee' ? bag : offDeck(bag), d);
   const c = club(a.club) || auto, mult = a.lie === 'rgh' ? 1.25 : a.lie === 'snd' ? 1.4 : 1;
-  const scale = c && reachOf(c) ? Math.max(0.6, d / reachOf(c)) : 1;
-  const p = { gw:Math.max(8, +a.gw || 0), gd:Math.max(8, +a.gd || 0), px:+a.px || 0, py:+a.py || 0, left:a.left, right:a.right, short:a.short, long:a.long,
-    side: (c ? +c.side || 0 : 0) * scale, sx: Math.max(2, (c ? +c.lat || 10 : 10) * mult * scale), sy: Math.max(2, (c ? +c.depth || 9 : 9) * mult * scale) };
+  const p = Object.assign({ gw:Math.max(8, +a.gw || 0), gd:Math.max(8, +a.gd || 0), px:+a.px || 0, py:+a.py || 0, left:a.left, right:a.right, short:a.short, long:a.long }, patternOf(c, d, mult));
   p.px = Math.min(p.gw, Math.max(0, p.px)); p.py = Math.min(p.gd, Math.max(0, p.py));
   h += `<section class="card"><div class="frow"><label class="f">Distance to the flag, yds<input id="a-dist" type="text" inputmode="numeric" data-ch="ap" data-k="dist" value="${esc(a.dist)}"></label>
     <label class="f">Lie<select id="a-lie" data-ch="ap" data-k="lie">${['tee','fwy','rgh','snd'].map(l => opt(l, E.LIES[l], a.lie)).join('')}</select></label>
@@ -3394,10 +3402,10 @@ const CH = {
   plan: el => { const x = curCourse().holes[+el.dataset.n - 1]; x.plan[el.dataset.k] = el.value; touchCourses(); if (el.dataset.k === 'club') render(); },
   aimCourse: el => { S.ui.aimCourse = el.value; S.ui.aimHole = ''; render(); },
   aimHole: el => { S.ui.aimHole = el.value; fillAim(); render(); },
-  tee: el => { const k = el.dataset.k; S.ui.tee[k] = (k === 'lType' || k === 'rType') ? el.value : (pf(el.value) >= 0 ? pf(el.value) : S.ui.tee[k]); render(); },
-  ap: el => { const k = el.dataset.k; S.ui.ap[k] = ['lie','club','left','right','short','long'].includes(k) ? el.value : (pf(el.value) >= 0 ? pf(el.value) : S.ui.ap[k]); render(); },
+  tee: el => { const k = el.dataset.k; S.ui.tee[k] = (k === 'lType' || k === 'rType') ? el.value : typed(k, el.value, S.ui.tee[k]); render(); },
+  ap: el => { const k = el.dataset.k; S.ui.ap[k] = ['lie','club','left','right','short','long'].includes(k) ? el.value : typed(k, el.value, S.ui.ap[k]); render(); },
   calc: el => { const k = el.dataset.k, c = S.ui.calc; if (k === 'l1') { c.holed = el.value === 'holed'; if (!c.holed) c.l1 = el.value; } else if (k === 'l0') c.l0 = el.value; else { const v = pf(el.value); if (v >= 0) c[k] = v; } render(); },
-  bag: el => { const c = S.settings.bag[+el.dataset.i], k = el.dataset.k; if (k === 'name') c.name = el.value.trim() || c.name; else if (k === 'side') { const v = readSide(el.value); if (v != null) c.side = v; } else { const v = pf(el.value), was = +c.carry; if (v >= 0) { c[k] = v; if (k === 'total') c.tt = 1; else if (k === 'carry' && !c.tt && was > 0 && v > 0 && +c.total > 0) c.total = Math.round(c.total * v / was); } } S.settings.bagEstimated = false; touchSettings(); render(); },
+  bag: el => { const c = S.settings.bag[+el.dataset.i], k = el.dataset.k; if (k === 'name') c.name = el.value.trim() || c.name; else if (k === 'side') { const v = readSide(el.value); if (v != null) c.side = v; } else { const v = typed(k, el.value, null), was = +c.carry; if (v != null) { c[k] = v; if (k === 'total') c.tt = 1; else if (k === 'carry' && !c.tt && was > 0 && v > 0 && +c.total > 0) c.total = Math.min(MOST.total, Math.round(c.total * v / was)); } } S.settings.bagEstimated = false; touchSettings(); render(); },
   setNum: el => { const v = pf(el.value); if (v > 0) { S.settings[el.dataset.k] = v; touchSettings(); } render(); }
 };
 const IN = {

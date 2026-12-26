@@ -239,7 +239,7 @@ const SLMap = (() => {
     });
   }
   /** The GPS is on and has not said yet where the phone is: just unlocked, or just switched on. */
-  const finding = () => gps.want && gps.mode !== 'tap' && gps.id != null && !gps.err && !fresh();
+  const finding = () => gps.want && gps.mode !== 'tap' && gps.id != null && !fresh();
 
   /* ---------- the photo ---------- */
   const BLANK = { version: 8, sources: {}, layers: [{ id: 'sl-bg', type: 'background', paint: { 'background-color': '#16251d' } }] };
@@ -247,10 +247,15 @@ const SLMap = (() => {
   // Every tile of the photo goes through here. One that the signal drops is asked for again. The ones seen lately stay in memory while the app is open (they
   // are never stored), and those of the next holes are fetched while nothing else is loading, so the photo is there when you reach the tee.
   const PROTO = 'slphoto', TILES = new Map(), KEEP = 320;
-  /** One try at an address, given up after ms: on a bad signal a request can hang without ever failing. */
+  /** One try at an address, given up when nothing has come for ms: on a bad signal a request can hang without ever failing. A piece that is still coming in is never thrown away, however slowly it comes. */
   function pull(url, sig, ms) {
-    const c = new AbortController(), stop = () => c.abort(), t = setTimeout(stop, ms); sig.addEventListener('abort', stop, { once: true });
-    return fetch(url, { signal: c.signal }).then(r => { if (r.ok) return r.arrayBuffer(); const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });
+    const c = new AbortController(), stop = () => c.abort(); let t = null; const wait = () => { clearTimeout(t); t = setTimeout(stop, ms); }; wait(); sig.addEventListener('abort', stop, { once: true });
+    return fetch(url, { signal: c.signal }).then(async r => {
+      if (!r.ok) { const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }
+      if (/json|text/.test(r.headers.get('content-type') || '')) throw new Error('not a picture');          // some errors come with status 200
+      if (!r.body) return r.arrayBuffer();
+      const got = [], from = r.body.getReader(); for (;;) { wait(); const x = await from.read(); if (x.done) return new Blob(got).arrayBuffer(); got.push(x.value); }
+    }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });
   }
   async function pullHard(url, sig) {
     for (let i = 0; ; i++) {
@@ -321,9 +326,10 @@ const SLMap = (() => {
   const forgetStyle = () => { try { localStorage.removeItem(SK); } catch (e) { /* ignore */ } };
   const PHOTO_MSG = { nokey: 'Satellite photo is off: the map key has not been added yet. Pins and distances still work.', denied: 'The map key was not accepted, so there is no satellite photo. Pins and distances still work.', offline: 'No connection for the satellite photo. Pins and distances still work.', wait: 'Getting the satellite photo. Pins and distances work without it.' };
   let job = false, again = null, pause = 2500, slow = null, mending = false, raster = null, laid = null;
+  let opened = 0;          // when this hole was opened
   function tellPhoto() {
-    const late = photo.state === 'none' && job && Date.now() - job > 1500, bare = photo.state === 'ok' && ![...TILES.values()].some(k => k.done);          // bare: Esri's answer was remembered, and not one piece of the photo has come
-    const t = PHOTO_MSG[late || (bare && !missing.size && Date.now() - laid.t > 1500) ? 'wait' : bare && missing.size ? 'offline' : photo.state] || '';
+    const late = photo.state === 'none' && job && Date.now() - job > 1500, see = photo.state === 'ok' && laid && ready && map && Date.now() - Math.max(laid.t, opened) > 1500 ? [...inView()] : [], bare = see.length > 0 && !see.some(u => (TILES.get(u) || {}).done);          // bare: a second and a half, and not one piece of the view on screen has come
+    const t = PHOTO_MSG[late ? 'wait' : bare ? (missing.size || mending ? 'offline' : 'wait') : photo.state] || '';
     const put = (e, k, v) => { if (e && e[k] !== v) e[k] = v; }; put(msgEl, 'textContent', t); put(msgEl, 'hidden', !t);
     if (attrEl) { put(attrEl, 'hidden', photo.state !== 'ok'); put(attrEl.lastChild, 'textContent', (photo.credit || 'Esri') + '. Map drawn with MapLibre.'); }
   }
@@ -361,7 +367,8 @@ const SLMap = (() => {
       told to load a missing piece again, the map library tries to draw it at once and fails. */
   async function mend() {
     if (mending || !missing.size || !ready || !model || !laid || photo.state !== 'ok' || document.hidden || navigator.onLine === false) return;
-    mending = true; const mine = map, urls = [...missing].slice(-60); missing.clear(); let got = 0;
+    const urls = [...inView()].filter(u => missing.has(u)); missing.clear(); if (!urls.length) return;          // a hole that was left asks for its own pieces when it is opened again
+    mending = true; const mine = map; let got = 0;
     await Promise.all(urls.map(u => tile(u).then(() => { got++; }, () => {})));
     mending = false; if (map !== mine || !ready || !laid) return;
     if (got) relay(laid.max, laid.at);
@@ -374,7 +381,7 @@ const SLMap = (() => {
   }
   /** How sharp the photo gets differs by region, and pieces past that level do not exist. On a course somewhere else the level is asked again. */
   async function otherPlace() {
-    const at = model && (model.center || model.tee), was = laid; if (!was || !at || !ok(at) || !was.at || photo.state !== 'ok' || dist(at, was.at) < 16000) return;
+    const at = model && (model.mode === 'edit' && lastCenter || model.center || model.tee), was = laid; if (!was || !at || !ok(at) || !was.at || photo.state !== 'ok' || dist(at, was.at) < 16000) return;
     const mine = map, max = await photoMax(at, raster && raster.tiles[0]); if (map !== mine || laid !== was || !ready) return;
     if (max === was.max) was.at = at; else relay(max, at);
   }
@@ -393,6 +400,7 @@ const SLMap = (() => {
     }
     return out;
   }
+  const inView = () => { const c = map.getCenter(); return cover({ center: [c.lat, c.lng], zoom: map.getZoom(), bearing: map.getBearing() }, boxW, boxH); };
   let early = null, earlyFor = '';
   /** While the golfer plays this hole and its photo is in, fetch the next one's: the whole hole, its green, and the hole after that. */
   function lookAhead() {
@@ -489,7 +497,7 @@ const SLMap = (() => {
   }
   function sync() {
     if (!ready || !model) return;
-    const m = model, ed = m.mode === 'edit'; if (m.key !== lastKey) up = '';
+    const m = model, ed = m.mode === 'edit'; if (m.key !== lastKey || (up === 'ball' && !m.ball)) up = '';
     drawHaz(m.haz, ed ? m.hz : null);
     setData('sl-green', m.green && m.green.length >= 3 ? [poly(m.green, { edit: ed })] : m.green && m.green.length === 2 ? [line(m.green, { edit: ed })] : []);
     // the ball's journey: a line through every known spot, broken where a spot is unknown
@@ -528,7 +536,7 @@ const SLMap = (() => {
     vs.forEach((p, i) => place(V[i], p));
     drawMe();
     tellPhoto();
-    if (m.key !== lastKey) { lastKey = m.key; view(m.fit || 'hole', true); if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); otherPlace(); }          // another hole or shot: a good moment to look for the photo again
+    if (m.key !== lastKey) { lastKey = m.key; opened = Date.now(); setTimeout(tellPhoto, 1600); view(m.fit || 'hole', true); if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); otherPlace(); }          // another hole or shot: a good moment to look for the photo again
     oneFinger();
   }
   /** In a round one finger scrolls the page as long as the whole hole is in view, as a picture in any page does. Zoomed in, it moves the photo. Two fingers always do. */
@@ -593,7 +601,7 @@ const SLMap = (() => {
     map.once('style.load', start); map.once('load', start);
     map.on('click', e => { if (H.tap) H.tap(r6([e.lngLat.lat, e.lngLat.lng])); });
     map.on('moveend', () => { const k = map.getCenter(); lastCenter = r6([k.lat, k.lng]); clearTimeout(make.t); make.t = setTimeout(() => { try { localStorage.setItem(LK, JSON.stringify(lastCenter)); } catch (e) { /* ignore */ } }, 400); });
-    map.on('idle', lookAhead); map.on('zoomend', oneFinger);
+    map.on('idle', () => { lookAhead(); if (model && model.mode === 'edit') otherPlace(); }); map.on('zoomend', oneFinger);
     let soon = null; map.on('error', () => { if (missing.size && !soon) soon = setTimeout(() => { soon = null; mend(); }, 6000); });          // a tile that did not arrive is not worth stopping for: it is asked for again
     // A phone takes the graphics away from an app in the background. What it gives back is empty, and drawing on with it fails at every frame: start a new map.
     map.on('webglcontextlost', () => { lost = true; ready = false; mine.triggerRepaint = () => {}; setTimeout(revive, 1200); });          // this map draws no more: it has nothing left to draw with

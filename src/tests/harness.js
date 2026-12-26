@@ -62,10 +62,11 @@ async function start(opt = {}) {
   // The app takes two taps on one spot within 0.4 seconds for one. A golfer cannot read a new button and tap it that fast; a test can, so it waits like he would.
   // opt.fast: the test is about quick taps and looks after its own timing.
   if (!opt.fast) {
-    await page.addInitScript(() => document.addEventListener('click', e => { window.__at = [e.clientX, e.clientY]; }, true));          // where the last press really was: a button is often scrolled into view first
+    await page.addInitScript(() => { document.addEventListener('click', e => { window.__at = [e.clientX, e.clientY, ((e.target.closest && e.target.closest('[data-act]') || {}).dataset || {}).act || '']; window.__tapped = performance.now(); }, true); new MutationObserver(l => { if ((performance.now() - (window.__tapped || 0) > 150 || /^(dkMark|markBall)$/.test((window.__at || [])[2] || '')) && l.some(m => [...m.addedNodes].some(a => a.id === 'dock' || (a.querySelector && a.querySelector('#dock'))))) window.__self = performance.now(); }).observe(document, { childList:true, subtree:true }); });          // where the last press really was: a button is often scrolled into view first. And when the bar last changed by itself
     let last = 0; const spot = async (loc, act) => {
       const wait = 430 - (Date.now() - last);
-      if (wait > 0) { const [b, at] = await Promise.all([loc.boundingBox({ timeout:200 }).catch(() => null), page.evaluate(() => window.__at).catch(() => null)]), v = page.viewportSize(), still = b && v && b.y >= 0 && b.y + b.height <= v.height - 230; if (!still || !at || Math.hypot(b.x + b.width / 2 - at[0], b.y + b.height / 2 - at[1]) < 30) await page.waitForTimeout(wait); }
+      if (wait > 0) { const [b, at, act0] = await Promise.all([loc.boundingBox({ timeout:200 }).catch(() => null), page.evaluate(() => window.__at).catch(() => null), loc.evaluate(e => ((e.closest('[data-act]') || {}).dataset || {}).act || '', null, { timeout:200 }).catch(() => '')]), v = page.viewportSize(), still = b && v && b.y >= 0 && b.y + b.height <= v.height - 230; if (!still || !at || (act0 && act0 === at[2]) || Math.hypot(b.x + b.width / 2 - at[0], b.y + b.height / 2 - at[1]) < 30) await page.waitForTimeout(wait); }
+      const ago = await page.evaluate(() => performance.now() - (window.__self || -1e9)).catch(() => 1e9); if (ago < 640 && await loc.evaluate(e => !!e.closest('#dock'), null, { timeout:200 }).catch(() => false)) await page.waitForTimeout(640 - ago);          // the bar has just changed by itself, because the GPS answered: a golfer looks at it first
       await act(); last = Date.now();
     };
     const click = page.click.bind(page); page.click = (sel, o) => spot(page.locator(sel).first(), () => click(sel, o));
@@ -115,4 +116,4 @@ const GPS_STUB = () => {
     getCurrentPosition: (ok, err, o) => { if (last) setTimeout(() => ok(mk(last.ll, Date.now() - last.at)), 30); else setTimeout(() => err({ code: 3 }), (o && o.timeout) || 1000); }
   } });
 };
-module.exports = { start, ROOT, GPS_STUB };
+module.exports = { start, ROOT, GPS_STUB, TILE };

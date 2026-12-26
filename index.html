@@ -1033,7 +1033,7 @@ const SLMap = (() => {
     });
   }
   /** The GPS is on and has not said yet where the phone is: just unlocked, or just switched on. */
-  const finding = () => gps.want && gps.mode !== 'tap' && gps.id != null && !gps.err && !fresh();
+  const finding = () => gps.want && gps.mode !== 'tap' && gps.id != null && !fresh();
 
   /* ---------- the photo ---------- */
   const BLANK = { version: 8, sources: {}, layers: [{ id: 'sl-bg', type: 'background', paint: { 'background-color': '#16251d' } }] };
@@ -1041,10 +1041,15 @@ const SLMap = (() => {
   // Every tile of the photo goes through here. One that the signal drops is asked for again. The ones seen lately stay in memory while the app is open (they
   // are never stored), and those of the next holes are fetched while nothing else is loading, so the photo is there when you reach the tee.
   const PROTO = 'slphoto', TILES = new Map(), KEEP = 320;
-  /** One try at an address, given up after ms: on a bad signal a request can hang without ever failing. */
+  /** One try at an address, given up when nothing has come for ms: on a bad signal a request can hang without ever failing. A piece that is still coming in is never thrown away, however slowly it comes. */
   function pull(url, sig, ms) {
-    const c = new AbortController(), stop = () => c.abort(), t = setTimeout(stop, ms); sig.addEventListener('abort', stop, { once: true });
-    return fetch(url, { signal: c.signal }).then(r => { if (r.ok) return r.arrayBuffer(); const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });
+    const c = new AbortController(), stop = () => c.abort(); let t = null; const wait = () => { clearTimeout(t); t = setTimeout(stop, ms); }; wait(); sig.addEventListener('abort', stop, { once: true });
+    return fetch(url, { signal: c.signal }).then(async r => {
+      if (!r.ok) { const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }
+      if (/json|text/.test(r.headers.get('content-type') || '')) throw new Error('not a picture');          // some errors come with status 200
+      if (!r.body) return r.arrayBuffer();
+      const got = [], from = r.body.getReader(); for (;;) { wait(); const x = await from.read(); if (x.done) return new Blob(got).arrayBuffer(); got.push(x.value); }
+    }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });
   }
   async function pullHard(url, sig) {
     for (let i = 0; ; i++) {
@@ -1115,9 +1120,10 @@ const SLMap = (() => {
   const forgetStyle = () => { try { localStorage.removeItem(SK); } catch (e) { /* ignore */ } };
   const PHOTO_MSG = { nokey: 'Satellite photo is off: the map key has not been added yet. Pins and distances still work.', denied: 'The map key was not accepted, so there is no satellite photo. Pins and distances still work.', offline: 'No connection for the satellite photo. Pins and distances still work.', wait: 'Getting the satellite photo. Pins and distances work without it.' };
   let job = false, again = null, pause = 2500, slow = null, mending = false, raster = null, laid = null;
+  let opened = 0;          // when this hole was opened
   function tellPhoto() {
-    const late = photo.state === 'none' && job && Date.now() - job > 1500, bare = photo.state === 'ok' && ![...TILES.values()].some(k => k.done);          // bare: Esri's answer was remembered, and not one piece of the photo has come
-    const t = PHOTO_MSG[late || (bare && !missing.size && Date.now() - laid.t > 1500) ? 'wait' : bare && missing.size ? 'offline' : photo.state] || '';
+    const late = photo.state === 'none' && job && Date.now() - job > 1500, see = photo.state === 'ok' && laid && ready && map && Date.now() - Math.max(laid.t, opened) > 1500 ? [...inView()] : [], bare = see.length > 0 && !see.some(u => (TILES.get(u) || {}).done);          // bare: a second and a half, and not one piece of the view on screen has come
+    const t = PHOTO_MSG[late ? 'wait' : bare ? (missing.size || mending ? 'offline' : 'wait') : photo.state] || '';
     const put = (e, k, v) => { if (e && e[k] !== v) e[k] = v; }; put(msgEl, 'textContent', t); put(msgEl, 'hidden', !t);
     if (attrEl) { put(attrEl, 'hidden', photo.state !== 'ok'); put(attrEl.lastChild, 'textContent', (photo.credit || 'Esri') + '. Map drawn with MapLibre.'); }
   }
@@ -1155,7 +1161,8 @@ const SLMap = (() => {
       told to load a missing piece again, the map library tries to draw it at once and fails. */
   async function mend() {
     if (mending || !missing.size || !ready || !model || !laid || photo.state !== 'ok' || document.hidden || navigator.onLine === false) return;
-    mending = true; const mine = map, urls = [...missing].slice(-60); missing.clear(); let got = 0;
+    const urls = [...inView()].filter(u => missing.has(u)); missing.clear(); if (!urls.length) return;          // a hole that was left asks for its own pieces when it is opened again
+    mending = true; const mine = map; let got = 0;
     await Promise.all(urls.map(u => tile(u).then(() => { got++; }, () => {})));
     mending = false; if (map !== mine || !ready || !laid) return;
     if (got) relay(laid.max, laid.at);
@@ -1168,7 +1175,7 @@ const SLMap = (() => {
   }
   /** How sharp the photo gets differs by region, and pieces past that level do not exist. On a course somewhere else the level is asked again. */
   async function otherPlace() {
-    const at = model && (model.center || model.tee), was = laid; if (!was || !at || !ok(at) || !was.at || photo.state !== 'ok' || dist(at, was.at) < 16000) return;
+    const at = model && (model.mode === 'edit' && lastCenter || model.center || model.tee), was = laid; if (!was || !at || !ok(at) || !was.at || photo.state !== 'ok' || dist(at, was.at) < 16000) return;
     const mine = map, max = await photoMax(at, raster && raster.tiles[0]); if (map !== mine || laid !== was || !ready) return;
     if (max === was.max) was.at = at; else relay(max, at);
   }
@@ -1187,6 +1194,7 @@ const SLMap = (() => {
     }
     return out;
   }
+  const inView = () => { const c = map.getCenter(); return cover({ center: [c.lat, c.lng], zoom: map.getZoom(), bearing: map.getBearing() }, boxW, boxH); };
   let early = null, earlyFor = '';
   /** While the golfer plays this hole and its photo is in, fetch the next one's: the whole hole, its green, and the hole after that. */
   function lookAhead() {
@@ -1283,7 +1291,7 @@ const SLMap = (() => {
   }
   function sync() {
     if (!ready || !model) return;
-    const m = model, ed = m.mode === 'edit'; if (m.key !== lastKey) up = '';
+    const m = model, ed = m.mode === 'edit'; if (m.key !== lastKey || (up === 'ball' && !m.ball)) up = '';
     drawHaz(m.haz, ed ? m.hz : null);
     setData('sl-green', m.green && m.green.length >= 3 ? [poly(m.green, { edit: ed })] : m.green && m.green.length === 2 ? [line(m.green, { edit: ed })] : []);
     // the ball's journey: a line through every known spot, broken where a spot is unknown
@@ -1322,7 +1330,7 @@ const SLMap = (() => {
     vs.forEach((p, i) => place(V[i], p));
     drawMe();
     tellPhoto();
-    if (m.key !== lastKey) { lastKey = m.key; view(m.fit || 'hole', true); if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); otherPlace(); }          // another hole or shot: a good moment to look for the photo again
+    if (m.key !== lastKey) { lastKey = m.key; opened = Date.now(); setTimeout(tellPhoto, 1600); view(m.fit || 'hole', true); if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); otherPlace(); }          // another hole or shot: a good moment to look for the photo again
     oneFinger();
   }
   /** In a round one finger scrolls the page as long as the whole hole is in view, as a picture in any page does. Zoomed in, it moves the photo. Two fingers always do. */
@@ -1387,7 +1395,7 @@ const SLMap = (() => {
     map.once('style.load', start); map.once('load', start);
     map.on('click', e => { if (H.tap) H.tap(r6([e.lngLat.lat, e.lngLat.lng])); });
     map.on('moveend', () => { const k = map.getCenter(); lastCenter = r6([k.lat, k.lng]); clearTimeout(make.t); make.t = setTimeout(() => { try { localStorage.setItem(LK, JSON.stringify(lastCenter)); } catch (e) { /* ignore */ } }, 400); });
-    map.on('idle', lookAhead); map.on('zoomend', oneFinger);
+    map.on('idle', () => { lookAhead(); if (model && model.mode === 'edit') otherPlace(); }); map.on('zoomend', oneFinger);
     let soon = null; map.on('error', () => { if (missing.size && !soon) soon = setTimeout(() => { soon = null; mend(); }, 6000); });          // a tile that did not arrive is not worth stopping for: it is asked for again
     // A phone takes the graphics away from an app in the background. What it gives back is empty, and drawing on with it fails at every frame: start a new map.
     map.on('webglcontextlost', () => { lost = true; ready = false; mine.triggerRepaint = () => {}; setTimeout(revive, 1200); });          // this map draws no more: it has nothing left to draw with
@@ -1651,11 +1659,12 @@ const lift = () => { finger = false; if (due) render(); afterTap.splice(0).forEa
 ['pointerup', 'pointercancel', 'mouseup'].forEach(k => document.addEventListener(k, () => { clearTimeout(liftT); liftT = setTimeout(lift, 40); }, true));          // an iPhone tells the mouse events and the click right after the finger is off
 /* Two quick taps on one spot are one tap: after the first one another button may stand under the finger, and an answer tapped twice would be taken off again. The buttons where a
    second tap means something, such as a second penalty stroke or the next hole, still get it. */
-const ONCE = /^(finishRound|rehit|undoShot|qS|qP|qFp|qT|qC|qOk|padLie|padFt|padClub|padMiss|dk\w+)$/; let tapWas = { t:-1e9, x:0, y:0, k:'' }, swapped = -1e9;          // swapped: when the bar last changed by itself
+const ONCE = /^(finishRound|rehit|undoShot|editShot|edClub|edMiss|qS|qP|qFp|qT|qC|qOk|padLie|padFt|padClub|padMiss|dk\w+)$/; let tapWas = { t:-1e9, x:0, y:0, k:'' }, swapped = -1e9;          // swapped: when the bar last changed by itself
 document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('[data-act]'), q = b || !e.target.closest ? null : e.target.closest('button,a,summary,select,input,textarea'), k = b ? `${b.dataset.act}:${b.dataset.v || ''}` : q ? 'box:' + (q.id || q.textContent) : 'page', was = tapWas; if (!(e.detail > 0)) return;          // from the keyboard, or from the app itself
   tapWas = { t:e.timeStamp, x:e.clientX, y:e.clientY, k };
-  if (e.timeStamp > was.t && (e.timeStamp - was.t < 400 || (swapped > was.t && e.timeStamp - swapped < 600)) && Math.hypot(e.clientX - was.x, e.clientY - was.y) < 24 && (k !== was.k || (b && ONCE.test(b.dataset.act)))) { e.stopPropagation(); e.preventDefault(); }
+  const same = Math.hypot(e.clientX - was.x, e.clientY - was.y) < 24;          // the bar changed by itself: nobody sees that and taps within a third of a second, so such a tap was meant for the button that stood there. On the spot of the last tap it can be a second, impatient one, and then it takes a little longer
+  if (e.timeStamp > was.t && ((b && b.closest('#dock') && swapped > was.t && e.timeStamp - swapped < (same ? 600 : 330)) || (e.timeStamp - was.t < 400 && same && (k !== was.k || (b && ONCE.test(b.dataset.act)))))) { e.stopPropagation(); e.preventDefault(); }
 }, true);
 /* A newer version of the app is on the phone. It opens by itself only if nothing has been touched yet; otherwise the list of rounds offers it. */
 let touched = false; ['pointerdown', 'keydown'].forEach(k => document.addEventListener(k, () => { touched = true; }, { capture:true, once:true }));
@@ -1956,7 +1965,7 @@ function resuggest(h, p) { if (p && p.cAuto && !p.after && !h.shots.length) { p.
 /** Where the aim was, if the aim tool is on for this shot: kept with the shot so the GPS can later measure how far off line it finished. */
 function aimNow(h) { const r = curRound(); if (hush(r)) return null; const geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
 function mkShot(h, p) {
-  S.ui.confirm = null;          // a shot is entered: the round goes on
+  S.ui.confirm = null; { const r = curRound(); if (r && r.over && r.date === today()) delete r.over; }          // a shot is entered: the round goes on
   const st = startPos(h), d0 = h.shots.length ? st.d : (pf(p.d0) > 0 ? pf(p.d0) : st.d);
   const s = { lie:st.lie, d:d0, c:p.c || '' };
   const g0 = h.shots.length ? st.g : h.tg; if (g0) s.g = g0;
@@ -2000,6 +2009,7 @@ function vRound(r) {
     if (xa.done) { const dl = xa.score - x.par; cls += dl <= -2 ? ' s-2' : dl === -1 ? ' s-1' : dl === 0 ? '' : dl === 1 ? ' s1' : ' s2'; } else if (x.shots.length || x.card) cls += ' part';
     return `<button class="${cls}" data-act="hole" data-i="${i}" aria-label="Hole ${i + 1}${xa.done ? ', score ' + xa.score : ''}"><i>${i + 1}</i><b class="num">${xa.done ? xa.score : x.shots.length || x.card ? '·' : ''}</b></button>`;
   }).join('') + `</div>` + quickNote(r, hi) + (r.was && !hasPlay(r) ? `<div class="note maphint" id="redated"><span>Started on ${dateLabel(r.was)} with nothing logged, so it now has today's date.</span><button type="button" class="btn sm" data-act="dateBack">It was played on ${dateLabel(r.was)}</button></div>` : '');
+  if (r.over && !r.example && !practice && r.date === today() && openHoles(r).length) out += `<section class="card" id="overNote"><p class="sub">This round is marked as finished${r.post === false ? '' : ', so club and aim advice is on'}. ${openText(r)}</p><div class="btnrow"><button class="btn sm ghost" type="button" data-act="playOn">I am still playing it</button></div></section>`;
   out += `<section class="card"><div class="holehead"><h2>Hole ${hi + 1}</h2><span class="meta">Par ${h.par} · ${h.ty ? `${h.ty} yds today` : `${h.yards} yds`}</span>
     <span class="nav"><button class="btn ghost sm" data-act="hole" data-i="${hi - 1}" ${hi ? '' : 'disabled'} aria-label="Previous hole">‹</button><button class="btn ghost sm" data-act="hole" data-i="${hi + 1}" ${hi < r.holes.length - 1 ? '' : 'disabled'} aria-label="Next hole">›</button></span></div>`;
   if (plan && (plan.club || plan.aim || plan.avoid)) out += `<p class="plan"><b>Plan:</b> ${[plan.club && esc(clubName(plan.club)), plan.aim && esc(plan.aim), plan.avoid && 'avoid ' + esc(plan.avoid)].filter(Boolean).join(' · ')}</p>`;
@@ -2058,7 +2068,6 @@ function vRound(r) {
   const top5 = bestOf(shotsOf(r, a), 5);
   if (top5.length) out += `<section class="card"><h3 class="h3">${top5.length === 5 ? 'Best 5 shots of the round' : 'Best shots of the round so far'}</h3>${shotRows(top5, false)}<p class="sub">Ranked by strokes gained against the ${esc(E.BASES[base()])} benchmark. Tap a shot to go to its hole.</p></section>`;
   { const row = postRow(r), logs = !r.example && !r.over && r.holes.some(q => !q.done), quit = logs && !practice && hasPlay(r) && !ha.done;
-    if (r.over && !r.example && !practice && r.date === today() && openHoles(r).length) out += `<section class="card"><p class="sub">This round is marked as finished${r.post === false ? '' : ', so club and aim advice is on'}. ${openText(r)}</p><div class="btnrow"><button class="btn sm ghost" type="button" data-act="playOn">I am still playing it</button></div></section>`;
     if (row || logs) out += `<section class="card">${row}${logs ? `<div class="btnrow"><span class="lbl">Log</span>${seg('logMode', r.log === 'hole' ? 'hole' : 'shot', LOG_SEG)}</div><p class="sub">It counts for the holes you have not started. What you have entered stays.</p>` : ''}${quit ? `<div class="btnrow">${S.ui.confirm === 'finish' ? onward(r, hi) : '<button class="btn sm ghost" type="button" data-act="finishRound">Stop here and finish the round</button>'}</div>` : ''}</section>`; }
   if (mapped) out += `<section class="card"><div class="btnrow"><span class="lbl">GPS updates</span>${seg('gpsMode', SLMap.gps.mode, [['live','Live'],['tap','Battery saver']])}</div><p class="sub">${SLMap.gps.mode === 'tap' ? 'Battery saver: the GPS wakes only when you tap Mark ball here, Me or the GPS button on the photo.' : 'Live: the GPS follows you while the photo is on screen. Battery saver uses less power.'}</p>
     ${canAwake() && r.date === today() && r.holes.some(q => !q.done) ? `<div class="btnrow"><span class="lbl">Screen</span>${seg('awake', wantAwake() ? '1' : '0', [['0','Locks as usual'],['1','Stays on']])}</div><p class="sub">Stays on: no unlocking at each ball, and the GPS does not have to find you again. It uses more battery.</p>` : ''}</section>`;
@@ -2127,14 +2136,15 @@ function teeGuess(r, h) {
 /** One tap on the entry card. Answering the last blank question moves the round on to the next hole; correcting an answer never does. */
 function quickEdit(f) {
   const r = curRound(), h = curHole(); if (!r || !h || (h.shots || []).length) return;
-  const was = quickFull(h), hi = S.ui.hole, c = h.card || (h.card = { s:0, p:null, t:0, pen:'' });
+  const was = quickFull(h), had = h.done, hi = S.ui.hole, c = h.card || (h.card = { s:0, p:null, t:0, pen:'' });
   f(c, h);
   if (!c.s && c.p == null && !c.t && !c.pen && !c.fp && !c.c && h.ok == null) delete h.card;
   h.done = !!(h.card && h.card.s > 0);
   const top = () => { const q = $('#quick'); return q ? q.getBoundingClientRect().top : null; }, y0 = top();
-  S.ui.confirm = null; touchRound(r.id);
+  S.ui.confirm = null; if (r.over && r.date === today() && openHoles(r).length) delete r.over; touchRound(r.id);
   if (!was && quickFull(h) && !quickWrong(h) && nextOpen(r, hi) >= 0) { S.ui.hole = nextOpen(r, hi); S.ui.adv = { id:r.id, i:hi }; S.ui.pad = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); }
-  else { render(); const y1 = top(); if (y0 != null && y1 != null && Math.abs(y1 - y0) > 0.5) window.scrollBy(0, y1 - y0); }          // the round's header grows a line once a score is in: the buttons stay under the thumb
+  else { render(); const y1 = top(); if (y0 != null && y1 != null && Math.abs(y1 - y0) > 0.5) window.scrollBy(0, y1 - y0);
+    const q = !had && h.done && h.ok == null && $('#quick [data-act=qOk]'), over = q ? q.getBoundingClientRect().bottom + 10 - $('#tabs').getBoundingClientRect().top : 0; if (over > 0 && getComputedStyle($('#tabs')).position === 'fixed') window.scrollBy(0, over); }          // the round's header grows a line once a score is in: the buttons stay under the thumb. On the smallest phone the one question left then comes out from behind the tabs
 }
 const quickPutts = c => c.p === 0 ? 'no putt' : `${c.p} putt${c.p === 1 ? '' : 's'}${c.fp ? ` from ${c.fp} feet` : ''}`;
 function quickNote(r, hi) {
@@ -2154,7 +2164,7 @@ function quickCard(r, hi, ha) {
   const main = [-1, 0, 1, 2, 3, 4].map(d => h.par + d), rest = []; for (let v = 1; v <= h.par + 9; v++) if (!main.includes(v)) rest.push(v);
   const more = S.ui.qMore || rest.includes(c.s);
   let out = `<section class="card pad" id="quick" aria-label="Hole ${hi + 1}, one entry">
-    ${+h.yards > 0 ? '' : `<label class="f inline">Hole plays<input id="q-yds" type="text" inputmode="numeric" autocomplete="off" data-ch="qYds" value=""><span>yards: needed for strokes gained</span></label>`}
+    ${+h.yards > 0 && !h.yt ? '' : `<label class="f inline">Hole plays<input id="q-yds" type="text" inputmode="numeric" autocomplete="off" data-ch="qYds" value="${+h.yards || ''}"><span>yards: needed for strokes gained</span></label>${S.ui.yErr && S.ui.yErr.h === h ? `<p class="err" role="alert">${esc(S.ui.yErr.t)}</p>` : ''}`}
     ${row(`Hole ${hi + 1}: tee shot`, tee.map(([v, l]) => b('qT', v, l, c.t === v)).join(''), tee.length)}
     ${row(`Club off the tee${c.c && c.cg ? ' <em class="tag alt" id="qGuess">Guess</em>' : ''}`, list.map(k => b('qC', k.id, esc(k.name), c.c === k.id)).join('') + (S.ui.qAll || bag.length <= list.length ? '' : `<button type="button" class="qb" data-act="qAll">More</button>`), 5)}
     ${row('Penalty, only if there was one', pen('W', 'Water') + pen('O', 'OB, lost') + pen('P', 'Other') + (penCount(c) ? b('qTp', 1, 'Off the tee', c.tp) : ''), 4)}
@@ -3726,7 +3736,7 @@ const ACT = {
   qAll: () => { S.ui.qAll = true; render(); }, qMore: () => { S.ui.qMore = true; render(); },
   qClear: () => { const h = curHole(); if (!h || !h.card) return; delete h.card; delete h.ok; h.done = false; S.ui.confirm = null; touchRound(S.ui.roundId); render(); },
   nrPost: el => { S.ui.nr.post = el.dataset.v === '1'; try { localStorage.setItem(POST_K, el.dataset.v); } catch (e) { /* not kept: asked again next time */ } render(); },
-  roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); },
+  roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; leavePad(); Object.values(S.ui.pads).forEach(p => { if (p.cAuto && !p.own && p.key.startsWith(r.id + ':')) { p.c = ''; p.cAuto = p.after = false; } }); S.ui.aim = null; touchRound(r.id); render(); },
   dateBack: () => { const r = curRound(); if (!r || !r.was) return; r.date = r.was; delete r.was; touchRound(r.id); render(); },
   playOn: () => { const r = curRound(); if (!r) return; delete r.over; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); window.scrollTo(0, 0); },
   roundOver: () => { const r = roundOn(); if (r) { r.over = 1; touchRound(r.id); } render(); },
@@ -3766,7 +3776,7 @@ const ACT = {
   padPen: el => { const p = S.ui.pad; if (!p) return; p.p = +el.dataset.v; render(); },
   holed: el => {
     const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return;
-    if ((pf(p.d) > 0 || p.g) && !(el && el.dataset.sure)) { p.askH = 1; render(); const q = $('#askHoled'); if (q) q.scrollIntoView({ block:'center' }); return; }          // a number is in the box: was it this shot that went in, or the next one?
+    if ((pf(p.d) > 0 || p.g) && !(el && el.dataset.sure)) { p.askH = 1; render(); const q = $('#askHoled'); if (q) q.scrollIntoView({ block:'start' }); return; }          // a number is in the box: was it this shot that went in, or the next one?
     h.shots.push(mkShot(h, p)); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
   holedNo: () => { const p = S.ui.pad; if (p) delete p.askH; render(); },
   holedNext: () => { const h = curHole(), p = S.ui.pad, d = p ? pf(p.d) : 0; if (!h || !(d > 0) || p.lie !== 'grn') return; if (tooFar(d, 'grn')) { delete p.askH; p.err = tooFar(d, 'grn'); render(); return; } h.shots.push(mkShot(h, p)); h.shots.push(Object.assign({ lie:'grn', d, c:putterId() }, p.g ? { g:p.g } : {})); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
@@ -3796,7 +3806,8 @@ const ACT = {
       h.shots.splice(i, k);
       const f = h.shots[0]; if (i === 0 && f) { f.lie = s.lie; f.d = s.d; if (s.g) f.g = s.g; else delete f.g; }          // the hole still starts on the tee
     }
-    S.ui.editShot = null; S.ui.pad = null; touchRound(S.ui.roundId); render();
+    const keep = !h.done && padWorth(S.ui.pad) ? S.ui.pad : null; if (keep) { keep.key = `${S.ui.roundId}:${S.ui.hole}:${h.shots.length}`; if (!h.shots.length) { keep.d0 = String(startPos(h).d || ''); delete keep.d0t; } }
+    S.ui.editShot = null; S.ui.pad = keep; touchRound(S.ui.roundId); render();
   },
   ask: el => { S.ui.confirm = el.dataset.v; render(); },
   cancel: () => { S.ui.confirm = null; render(); },
@@ -3942,9 +3953,9 @@ const CH = {
     render();
   },
   nr: el => { S.ui.nr[el.dataset.k] = el.value; if (el.dataset.k === 'date') S.ui.nr.auto = ''; render(); },
-  qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0 && v <= MOST.len) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } render(); if (v > MOST.len) say(`A hole of ${v} yards? Check the number in Hole plays.`); },
+  qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0 && v <= MOST.len) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } S.ui.yErr = h && v > MOST.len ? { h, t:`A hole of ${v} yards? Check the number.` } : null; render(); },
   padD: () => render(),          // the bar at the bottom goes from Mark ball here to Save shot
-  padD0: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || h.shots.length) return; const v = Math.round(pf(p.d0)); if (v > MOST.len) { p.err = `A hole of ${v} yards? Check the number in Hole plays.`; p.d0 = String(startPos(h).d || ''); if (wait) p.slip = 1; render(); return; } delete p.slip; if (v > 0 && +h.yards > 0) { if (v === +h.yards) delete h.ty; else h.ty = v; touchRound(S.ui.roundId); } if (h.par === 3 && p.cAuto) resuggest(h, p); render(); },
+  padD0: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || h.shots.length) return; const v = Math.round(pf(p.d0)); if (v > MOST.len) { p.err = `A hole of ${v} yards? Check the number in Hole plays.`; p.d0 = String(startPos(h).d || ''); if (wait) { p.slip = 1; setTimeout(() => { delete p.slip; }, 300); } render(); return; } delete p.slip; if (v > 0 && +h.yards > 0) { if (v === +h.yards) delete h.ty; else h.ty = v; touchRound(S.ui.roundId); } if (h.par === 3 && p.cAuto) resuggest(h, p); render(); },
   edD: el => { const i = +el.dataset.i, v = pf(el.value), t = finishRef(i), bad = t && tooFar(v, t.lie); S.ui.edNote = bad ? { h:curHole(), i, t:bad } : null; if (t && v > 0 && !bad) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
   edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0 && v <= MOST.len) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
   roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; touchRound(r.id); } },
@@ -4039,14 +4050,13 @@ Object.assign(ACT, {
         : `GPS puts you ${far > 3000 ? Math.round(far / 1760) + ' miles' : yds(far) + ' yards'} from this green. Tap the photo where the ball finished instead.`);
       return;
     }
-    if (!S.ui.pad.g || job.then) swapped = performance.now();
-    setBall(fx.ll, false, true); { const m = $('#dockMsg') || $('#markMsg'); if (m) tell(m.textContent); }
+    const lie0 = S.ui.pad.g ? S.ui.pad.lie : ''; setBall(fx.ll, false, true); if (job.then || S.ui.pad.lie !== lie0) swapped = performance.now(); { const m = $('#dockMsg') || $('#markMsg'); if (m) tell(m.textContent); }
     if (job.then) { const old = ageOf(fx), wide = off(fx) > 18, n = h.shots.length; S.ui.mark = null; SUB[job.then](); if ((old || wide) && h.shots.length > n) say(old ? `Saved with a GPS position ${old} seconds old. If you had walked since, undo the shot and mark the ball again.` : `Saved with a GPS position good to only about ${yds(off(fx))} yards. If that is too rough, undo the shot and mark the ball again.`); return; }          // Save shot was tapped while the pin was still being checked
     const old = ageOf(fx), poor = off(fx) > 18 ? `GPS is only good to about ${yds(off(fx))} yards right now. If the pin looks off, tap it and then drag it.` : '';
     if (old || poor) say([old ? `The newest GPS position is ${old} seconds old. If you have walked since, remove the pin and mark again.` : '', poor].filter(Boolean).join(' '));
     if (off(fx) > 12) {          // the first position after unlocking is often a poor one: take a clearly better one if it comes while nothing else has been done
       const b = await SLMap.better(fx, 6000); await calm();
-      if (b && on() && away(b) <= 900) { setBall(b.ll, false, true); say(`Pin moved to a better position, good to about ${yds(off(b))} yards.`); }
+      if (b && on() && away(b) <= 900) { const lie1 = S.ui.pad.lie; setBall(b.ll, false, true); if (S.ui.pad.lie !== lie1) swapped = performance.now(); say(`Pin moved to a better position, good to about ${yds(off(b))} yards.`); }
     }
     if (S.ui.mark === job) S.ui.mark = null;
   },
@@ -4102,13 +4112,13 @@ Object.assign(ACT, {
     const e = editHole(); if (!e) return; const n0 = e.ed.n;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
     say('Getting your position…');
-    const fx = await SLMap.locate(8000); await calm();
+    let fx = await SLMap.locate(8000); if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || fx; } await calm();
     if (S.ui.mapEd !== e.ed || e.ed.n !== n0) return;
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     const old = ageOf(fx);
     if (el.dataset.v === 'tee') editChange(geo => { geo.t = fx.ll; }); else editChange(geo => { geo.g = SLMap.circle(fx.ll, 13, 10); });
     SLMap.view('hole');
-    if (old) say(`The newest GPS position is ${old} seconds old. If you have walked since, tap it again.`);
+    const wide = fx.acc * SLMap.YD > 12 ? `GPS is only good to about ${yds(fx.acc * SLMap.YD)} yards right now. Tap it again when it is better.` : ''; if (old || wide) say([old ? `The newest GPS position is ${old} seconds old. If you have walked since, tap it again.` : '', wide].filter(Boolean).join(' '));
   },
   saveMapFile: async () => {
     const msg = $('#mapFileMsg');

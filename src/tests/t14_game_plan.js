@@ -129,7 +129,7 @@ let fails = 0;
   await p.click('button[data-act=gpClose]'); await p.click('#tabs button[data-view=rounds]'); await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   await p.click('.strip button[data-i="5"]'); await p.waitForTimeout(300);
   const span = await p.evaluate(([h, q]) => { const s = SLMap.span(h.t, q); return [Math.round(s.near), Math.round(s.far)]; }, [geo[5], (await course()).holes[5].geo.h[0].p]);
-  t.ok((await txt('#hazLine')) === `Water right ${span[0]} to ${span[1]} yds`, 'the yards to reach the water and to be past it', [await txt('#hazLine'), span]);
+  t.ok((await txt('#hazLine')) === `Water right ${span[0]}–${span[1]}`, 'the yards to reach the water and to be past it', [await txt('#hazLine'), span]);
   t.ok(/Plan: 8-iron · Right edge of the bunker · avoid water/.test(await txt('.plan')) && (await feats('sl-haz')).length === 1 && await p.locator('.mk-plan').count() === 1, 'the plan in words, its target and the pond on the photo', await txt('.plan'));
   await p.click('.strip button[data-i="0"]'); await p.click('button[data-act=padClub][data-v=D]'); await p.click('button[data-act=padLie][data-v=fwy]'); await p.fill('#pad-d', '140'); await p.click('form[data-sub=addShot] button[type=submit]');
   await p.click('#tabs button[data-view=courses]'); await p.click('button[data-act=gpOpen]');

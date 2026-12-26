@@ -49,7 +49,7 @@ const mapped = Object.entries(geo.courses).filter(([, c]) => (c.holes || []).som
   t.ok(/about 240 yd shot/.test(await t.text('.shots')), 'the drive is measured from the built-in tee pin', await t.text('.shots'));
   // a hole the golfer mapped is kept as it is
   await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); d.courses.list[0].holes[1].geo = { t: [18.4390, -69.9920], g: [[18.4401, -69.9919], [18.4402, -69.9917], [18.4404, -69.9918], [18.4403, -69.9920]], u: 1 }; delete d.courses.list[0].holes[2].geo; localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); });
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   d = await t.data();
   t.ok(d.courses.list[0].holes[1].geo.u === 1 && d.courses.list[0].holes[1].geo.g.length === 4, "a hole the golfer mapped is not overwritten by the built-in pins");
   t.ok(d.courses.list[0].holes[2].geo && d.courses.list[0].holes[2].geo.g.length === geo.courses['sdcc-caobas'].holes[2].g.length, 'a hole with no pins gets the built-in ones back');

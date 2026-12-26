@@ -9,12 +9,13 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   const calc = (tee, g, fwd, side = 0) => p.evaluate(([tee, g, fwd, side]) => { const c = SLMap.centroid(g), b = SLMap.bearing(tee, c), q = SLMap.r6(SLMap.dest(SLMap.dest(tee, b, fwd), b + 90, side)); return { to: q, left: SLMap.dist(q, c), c }; }, [tee, g, fwd, side]);
   // ---- par 4: Caobas 1
-  t.ok(await p.inputValue('#pad-d0') === '391' && await p.locator('button[data-act=resetTee]').count() === 0 && /Drag the T/.test(await t.text('form[data-sub=addShot]')), 'par 4 starts on the card yardage, with a hint that the T can be dragged');
+  t.ok(await p.inputValue('#pad-d0') === '391' && await p.locator('button[data-act=resetTee]').count() === 0 && /Tap the T on the photo, then drag it/.test(await t.text('form[data-sub=addShot]')), 'par 4 starts on the card yardage, with a hint that the T can be dragged');
   let m = await calc(geo[0].t, geo[0].g, 25, 6);
   await t.dragMarker('.mk-tee', m.to);
   let h = await hole(t, 0);
   t.ok(h.tg && Math.abs(h.tg[0] - m.to[0]) < 4e-5 && Math.abs(h.tg[1] - m.to[1]) < 4e-5, 'dragging the T saves the tee for this round', [h.tg, m.to]);
-  t.ok(await p.inputValue('#pad-d0') === '391' && /Tee moved for this round\. If the hole plays longer or shorter/.test(await t.text('#markMsg')), 'par 4: yardage is left for the golfer to change', await t.text('#markMsg'));
+  const plays = await p.evaluate(([a, b, g]) => { const c = SLMap.centroid(g); return String(Math.round(391 - (SLMap.dist(a, c) - SLMap.dist(b, c)))); }, [geo[0].t, h.tg, geo[0].g]);
+  t.ok(Math.abs(plays - 367) <= 3 && await p.inputValue('#pad-d0') === plays && (await t.text('#markMsg')).includes(`The hole now plays ${plays} yards`) && (await t.text('.holehead')).includes(`${plays} yds today`), 'par 4: the yardage follows the tee, from the card, and the title says so', [plays, await t.text('#markMsg'), await t.text('.holehead')]);
   const built = (await t.data()).courses.list[0].holes[0].geo;
   t.ok(built.t[0] === geo[0].t[0] && built.t[1] === geo[0].t[1] && !built.u, "the course's own tee pin is untouched");
   // aim follows the moved tee
@@ -33,7 +34,7 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   await p.click('button[data-act=mapView][data-v=hole]');
   await t.tapMap(ball);
   await p.click('button[data-act=padClub][data-v=D]'); await p.click('form[data-sub=addShot] button[type=submit]');
-  const row = await t.text('.shots');
+  const row = await t.text('.shots'), d1 = (await hole(t, 0)).shots[0].d;
   t.ok(/\n(20[89]|21[01]) yd shot/.test(row) && !/about/.test(row), 'the drive is measured from the moved tee', row);
   // after the first shot the T can still be corrected
   await p.click('button[data-act=mapView][data-v=hole]');
@@ -41,7 +42,7 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   await t.dragMarker('.mk-tee', m3.to);
   h = await hole(t, 0);
   const fixed = Math.round(await p.evaluate(([a, b]) => SLMap.dist(a, b), [h.tg, ball])), shown = +(/\n(\d+) yd shot/.exec(await t.text('.shots')) || [])[1];
-  t.ok(Math.abs(h.tg[0] - geo[0].t[0]) < 4e-5 && Math.abs(shown - fixed) <= 1 && shown >= 236 && shown <= 242 && h.shots[0].d === 391, 'the T can be corrected after the shot; the drive distance follows, the saved yardage does not change', await t.text('.shots'));
+  t.ok(Math.abs(h.tg[0] - geo[0].t[0]) < 4e-5 && Math.abs(shown - fixed) <= 1 && shown >= 236 && shown <= 242 && h.shots[0].d === d1 && d1 < 391, 'the T can be corrected after the shot; the drive distance follows, the saved yardage does not change', await t.text('.shots'));
   // ---- par 3: Caobas 2
   await p.click('button[data-act=hole][data-i="1"]'); await p.waitForTimeout(300);
   t.ok(await p.inputValue('#pad-d0') === '188', 'par 3 starts on the card yardage');
@@ -87,7 +88,8 @@ const hole = async (t, i) => Object.values((await t.data()).rounds).find(r => !r
   await p.click('button[data-act=hole][data-i="2"]'); await p.waitForTimeout(300);
   await p.click('button[data-act=mapView][data-v=hole]');
   await p.evaluate(() => document.querySelector('#mapSlot').scrollIntoView({ block: 'center' })); await p.waitForTimeout(200);          // clear of the tab bar docked at the bottom
-  { const b = await p.locator('.mk-tee').first().boundingBox(), box = await p.locator('#mapSlot').boundingBox(), sx = b.x + b.width / 2, sy = b.y + b.height / 2;
+  { await p.locator('.mk-tee').first().click(); await p.waitForTimeout(100);          // in a round the T is lifted by a tap first
+    const b = await p.locator('.mk-tee').first().boundingBox(), box = await p.locator('#mapSlot').boundingBox(), sx = b.x + b.width / 2, sy = b.y + b.height / 2;
     await p.mouse.move(sx, sy); await p.mouse.down(); for (let i = 1; i <= 5; i++) await p.mouse.move(sx - 6 * i, sy - 5 * i);
     await p.mouse.move(box.x - 12, sy - 40); await p.mouse.up(); await p.waitForTimeout(200);
     h = await hole(t, 2);

@@ -31,7 +31,7 @@ let fails = 0;
   await p.click('#tabs button[data-view=rounds]');
   t.ok(await p.locator('#bagNudge').count() === 0, 'once the bag is their own, the prompt is gone');
   // close the app and open it again
-  await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#setupBtn');
+  await p.reload(); await t.list(); await p.click('#setupBtn');
   t.ok(await p.inputValue('#bag-carry-0') === '245' && await p.inputValue('#bag-name-9') === 'Wedge 46' && await p.inputValue('#bag-name-2') === '7-wood', 'the bag is remembered when the app is opened again');
   // first round: the shot pad uses their bag
   await p.click('#tabs button[data-view=rounds]'); await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]');
@@ -56,7 +56,7 @@ let fails = 0;
   t.ok((await pressed(p)).join() === '9-iron', 'bag changed between rounds: the next round suggests the 9-iron from 150', await pressed(p));
   const rs = await real(t);
   t.ok(rs.length === 2 && rs[0].holes[0].shots[1].c === '8i', 'the earlier round keeps the clubs it was logged with');
-  await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#setupBtn');
+  await p.reload(); await t.list(); await p.click('#setupBtn');
   t.ok(await p.inputValue('#bag-carry-8') === '150' && await p.inputValue('#bag-carry-7') === '135', 'and that change is remembered too');
   await t.end(); fails += t.fails;
 
@@ -66,14 +66,14 @@ let fails = 0;
   t.ok(!(await t.text('#view')).includes('Home Screen') && await p.locator('#bagNudge').count() === 1, 'on a computer the bag prompt shows straight away');
   await p.click('button[data-act=bagKeep]');
   t.ok(await p.locator('#bagNudge').count() === 0, 'Keep this bag closes the prompt');
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   b = await p.evaluate(() => JSON.parse(localStorage.getItem('strokeLedger.v1') || 'null'));
   t.ok(await p.locator('#bagNudge').count() === 0 && (b === null || b.settings.bag[0].carry === 230), 'it stays closed, and the standard bag is untouched');
   await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]');
   t.ok((await pressed(p)).join() === 'Driver' && (await chips(p)).length === 14, 'a round still starts with the standard 14 clubs');
   await p.click('button[data-act=closeRound]');
   await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); d.settings.bagEstimated = true; d.settings.bag[0].carry = 250; localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); localStorage.removeItem('strokeLedger.bagHint'); });
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   t.ok(/Your bag still holds estimated distances/.test(await t.text('#bagNudge')), 'a bag of estimated distances gets the prompt too');
   await p.click('button[data-act=bagSetup]'); await setNum(p, 'bag-carry-0', 255);
   await p.click('#tabs button[data-view=rounds]');

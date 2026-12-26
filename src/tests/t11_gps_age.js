@@ -1,33 +1,18 @@
 /* How old a GPS position is. A phone can first hand over the last place it remembers: it must never be saved as where the ball is. */
-const { start, ROOT } = require('./harness');
+const { start, ROOT, GPS_STUB } = require('./harness');
 const fs = require('fs'), path = require('path');
 const geo = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'geo.json'), 'utf8')).courses['sdcc-caobas'].holes;
-/* a GPS the test drives by hand; like a phone, it answers a new request with the last place it knows, however old */
-const STUB = () => {
-  const w = new Map(); let id = 0, last = null;
-  const mk = (ll, age, acc) => ({ coords: { latitude: ll[0], longitude: ll[1], accuracy: acc || 4 }, timestamp: Date.now() - age });
-  window.__gps = {
-    n: () => w.size, asks: () => id, remember: (ll, age) => { last = ll && { ll, at: Date.now() - age }; },
-    send: (ll, age = 0, acc) => { last = { ll, at: Date.now() - age }; w.forEach(f => f.ok(mk(ll, age, acc))); },
-    raw: (ll, timestamp) => w.forEach(f => f.ok(Object.assign(mk(ll, 0), { timestamp }))), fail: code => w.forEach(f => f.err && f.err({ code }))
-  };
-  Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
-    watchPosition: (ok, err) => { const k = ++id; w.set(k, { ok, err }); if (last) setTimeout(() => w.has(k) && ok(mk(last.ll, Date.now() - last.at)), 30); return k; },
-    clearWatch: k => { w.delete(k); },
-    getCurrentPosition: (ok, err, o) => { if (last) setTimeout(() => ok(mk(last.ll, Date.now() - last.at)), 30); else setTimeout(() => err({ code: 3 }), (o && o.timeout) || 1000); }
-  } });
-};
 let fails = 0;
 (async () => {
   const t = await start({ pins: true, geo: null }), p = t.page;
-  await t.ctx.addInitScript(STUB);
+  await t.ctx.addInitScript(GPS_STUB);
   await t.open('setup'); await p.click('button[data-act=gpsSet][data-v="1"]');
   await p.click('#tabs button[data-view=rounds]'); await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   const at = d => p.evaluate(([g, d]) => { const c = SLMap.centroid(g.g); return SLMap.r6(SLMap.dest(c, SLMap.bearing(c, g.t), d)); }, [geo[0], d]);
   const far = await at(378), near = await at(150), mid = await at(200);
   const msg = async () => (await p.locator('#markMsg').textContent()) || '', left = () => p.inputValue('#pad-d');
   const settled = async (re, ms) => { const t0 = Date.now(); await p.waitForFunction(s => new RegExp(s).test((document.querySelector('#markMsg') || {}).textContent || ''), re, { timeout: ms }); return Date.now() - t0; };
-  const clear = async () => { if (await p.locator('button[data-act=clearBall]').count()) await p.click('button[data-act=clearBall]'); };
+  const clear = async () => { await p.waitForTimeout(650);          /* a tap within 0.6 seconds of the GPS answer, on the spot tapped before, is taken for an impatient second one */ if (await p.locator('button[data-act=clearBall]').count()) await p.click('button[data-act=clearBall]'); };
 
   // ---------- 1. unlocked at the ball: the phone first answers with the tee, 90 seconds old, then with the ball
   await p.evaluate(ll => __gps.send(ll, 90000), far);
@@ -50,7 +35,7 @@ let fails = 0;
   await p.click('button[data-act=markBall]');
   ms = await settled('seconds old', 6000);
   t.ok(Math.abs(+(await left()) - 200) <= 1 && ms < 4200, 'phone standing still and silent: the last position is used after 3 seconds, not refused after 8', [ms, await left()]);
-  t.ok(/The newest GPS position is [5-7] seconds old\. If you have walked since, tap Mark ball here again\./.test(await msg()), 'and the app says how old it is', await msg());
+  t.ok(/The newest GPS position is [5-7] seconds old\. If you have walked since, remove the pin and mark again\./.test(await msg()), 'and the app says how old it is', await msg());
   await clear();
 
   // ---------- 4. a position from this very second is used at once

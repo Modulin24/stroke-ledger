@@ -78,7 +78,6 @@ doc = f"""<!doctype html>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-64.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="vendor/maplibre-gl.css">
 <style>
 html{{background:var(--bg)}}
 body{{margin:0;overscroll-behavior-y:none}}
@@ -91,7 +90,6 @@ img{{max-width:100%}}
 {body}<script id="seed" type="application/json">{seed_json}</script>
 <script src="config.js"></script>
 <script src="geo.js"></script>
-<script src="vendor/maplibre-gl.js"></script>
 <script>
 {eng}</script>
 <script>
@@ -99,7 +97,14 @@ img{{max-width:100%}}
 <script>
 {ui}</script>
 <script>
-if ('serviceWorker' in navigator) addEventListener('load', () => {{ navigator.serviceWorker.register('sw.js').catch(() => {{}}); }});
+if ('serviceWorker' in navigator) {{
+  const sw = navigator.serviceWorker, had = !!sw.controller;          // had: an earlier copy of the app opened this page
+  sw.addEventListener('controllerchange', async () => {{          // a newer version is on the phone and ready. Said only when it is not the one on the screen already: the old service worker shows a new page before it hands over
+    if (!had) return; let t = ''; try {{ t = await (await fetch('index.html')).text(); }} catch (e) {{ /* then say it */ }}
+    if (![...document.querySelectorAll('title,style,script:not([src])')].every(e => t.includes(e.outerHTML))) dispatchEvent(new Event('sl-new'));
+  }});
+  addEventListener('load', () => {{ sw.register('sw.js').catch(() => {{}}); }});
+}}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {{}});
 </script>
 </body>
@@ -121,24 +126,31 @@ h = hashlib.sha256()
 for f in shell:
     if f != 'config.js': h.update(open(R(f), 'rb').read())
 ver = h.hexdigest()[:12]
-write(R('sw.js'), f"""/* Stroke Ledger: keeps the app's own files on the device so it opens without a signal. Built by src/build.py. */
+page = hashlib.sha256(open(R('index.html'), 'rb').read()).hexdigest()
+write(R('sw.js'), f"""/* Stroke Ledger: keeps the app's own files on the device so it opens at once, with or without a signal. Built by src/build.py.
+   The copy on the device always opens the app. Nothing waits for the network first: on a course a request can hang for many seconds before it fails.
+   Updates: the browser looks for a new copy of this file each time the app opens. A new one fetches the whole version, checks that the page is the one it was
+   built with, and only then takes over; the app then offers it, or shows it the next time it opens. */
 const V = 'stroke-ledger-{ver}';
-const SHELL = {json.dumps(['./'] + shell)};
-const FRESH = /\\/(index\\.html|config\\.js|geo\\.js)?$/;          // always ask the network first for these, so updates arrive
-self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
+const PAGE = '{page}';
+const SHELL = {json.dumps(shell)};
+const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+async function fill() {{
+  const c = await caches.open(V);
+  await c.addAll(SHELL.map(u => new Request(u, {{ cache: 'no-cache' }})));          // asked of the site itself: a copy the browser kept from before could be last week's
+  const x = await c.match('index.html');
+  if (hex(await crypto.subtle.digest('SHA-256', await x.arrayBuffer())) !== PAGE) {{ await caches.delete(V); throw new Error('the site is still being updated'); }}          // tried again the next time the app opens
+}}
+self.addEventListener('install', e => e.waitUntil(fill().then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('stroke-ledger-') && k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())));
-const timed = (url, ms) => new Promise((res, rej) => {{ const t = setTimeout(() => rej(new Error('slow')), ms); fetch(url, {{ cache: 'no-cache' }}).then(x => {{ clearTimeout(t); res(x); }}, x => {{ clearTimeout(t); rej(x); }}); }});
+async function renew(c, key) {{ try {{ const x = await fetch(key, {{ cache: 'no-cache' }}); if (x.ok) await c.put(key, x); }} catch (e) {{ /* no signal: next time */ }} }}
 self.addEventListener('fetch', e => {{
   const r = e.request, u = new URL(r.url);
   if (r.method !== 'GET' || u.origin !== location.origin || u.pathname.endsWith('/sw.js')) return;          // this file itself is never kept: a stored copy would hide an update
   e.respondWith((async () => {{
-    const c = await caches.open(V), key = u.origin + u.pathname;
-    if (r.mode === 'navigate' || FRESH.test(u.pathname)) {{
-      try {{ const x = await timed(key, 5000); if (x.ok) c.put(key, x.clone()); return x; }}
-      catch (err) {{ return (await c.match(key)) || (await c.match('./')) || (await c.match('index.html')) || Response.error(); }}
-    }}
-    const hit = await c.match(key); if (hit) return hit;
-    const x = await fetch(r); if (x.ok) c.put(key, x.clone()); return x;
+    const c = await caches.open(V), key = u.origin + u.pathname, hit = (await c.match(key)) || (r.mode === 'navigate' && await c.match('index.html'));
+    if (hit) {{ if (['/config.js', '/geo.js'].some(f => u.pathname.endsWith(f))) e.waitUntil(renew(c, key)); return hit; }}          // the map key is not part of the version, and the pins can reach the site a little after the rest: both are brought up to date behind the scenes
+    const x = await fetch(r); if (x.ok) e.waitUntil(c.put(key, x.clone())); return x;
   }})());
 }});
 """)

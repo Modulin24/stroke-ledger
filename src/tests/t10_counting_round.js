@@ -49,7 +49,7 @@ let fails = 0;
 
   // ---------- 3. a plan saved before the round shows
   await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); Object.assign(d.courses.list.find(c => c.id === 'sdcc-caobas').holes[1].plan, { club: '5i', aim: 'Left half', avoid: 'the pond' }); localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); });
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   await p.click(`.rcard[data-id="${r.id}"]`); await t.mapReady();
   t.ok((await pressed()).join() === '5i' && await tag() === 'Your plan' && /Plan: 5-iron · Left half · avoid the pond/.test(await t.text('.plan')), "hole with a plan: the plan's club, labelled as the golfer's plan", [await pressed(), await tag()]);
 
@@ -78,7 +78,7 @@ let fails = 0;
 
   // ---------- 6. the choice is remembered, a casual round is free from the first tee, and it is labelled
   await p.click('button[data-act=closeRound]'); await p.click('button[data-act=nrPost][data-v="0"]');
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   t.ok(await p.getAttribute('button[data-act=nrPost][data-v="0"]', 'aria-pressed') === 'true' && /Do not post a score/.test(await t.text('#nrPostNote')), 'the last choice is offered for the next round');
   await begin('sdcc-pinos');
   t.ok((await real(t))[0].post === false && (await pressed()).join() === 'D' && await tag() === 'Suggested' && await aimBtn() === 1, 'a round that does not count: club suggested, Aim on the photo');
@@ -93,7 +93,7 @@ let fails = 0;
   const H = (n, done) => ({ cid: 'sdcc-caobas', n, par: 4, yards: 400, shots: done ? [{ lie: 'tee', d: 400, c: 'D' }] : [], done: !!done });
   const kinds = { counts: { post: true }, old: {}, casual: { post: false }, over: { post: true, over: 1 }, yesterday: { post: true, date: '2026-01-05' }, example: { example: true } };
   await put(Object.keys(kinds).map(k => Object.assign({ id: 'k-' + k, date: now, holes: [H(1), H(2)] }, kinds[k])));
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   const advice = {};
   for (const k of Object.keys(kinds)) { await p.click(`.rcard[data-id="k-${k}"]`); await t.mapReady(); advice[k] = await aimBtn() + (await tag() ? 1 : 0); await p.click('button[data-act=closeRound]'); }
   t.ok(JSON.stringify(advice) === JSON.stringify({ counts: 0, old: 0, casual: 2, over: 2, yesterday: 2, example: 2 }), 'advice is off only in a round that counts, from today, not over (a round saved by an older version counts)', advice);
@@ -103,11 +103,11 @@ let fails = 0;
   const spot = await p.evaluate(g => { const c = SLMap.centroid(g.g); return SLMap.r6(SLMap.dest(g.t, SLMap.bearing(g.t, c), 240)); }, geo[0]);
   const rowsFor = async o => {
     await put([Object.assign({ id: 'gps1', date: now, holes: [{ cid: 'sdcc-caobas', n: 1, par: 4, yards: 400, tg: geo[0].t, shots: [{ lie: 'tee', d: 400, c: 'D', g: geo[0].t }], next: { lie: 'fwy', d: 150, g: spot }, done: false }, { cid: 'sdcc-caobas', n: 2, par: 3, yards: 188, shots: [], done: false }] }, o)]);
-    await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#setupBtn');
+    await p.reload(); await t.list(); await p.click('#setupBtn');
     const s = await t.text('#gpsClubs'); await drop(['gps1']); await p.click('#tabs button[data-view=rounds]'); return /Driver/.test(s) && /240/.test(s);
   };
   const m = [await rowsFor({ post: true }), await rowsFor({ post: false }), await rowsFor({ post: true, over: 1 })];
-  await p.reload(); await p.waitForSelector('#tabs button');
+  await p.reload(); await t.list();
   t.ok(!m[0] && m[1] && m[2], "Measured on the course leaves out today's round until it is over", m);
 
   // ---------- 9. finishing a round, and a backup keeps the kind of round

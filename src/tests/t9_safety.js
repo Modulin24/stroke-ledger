@@ -77,7 +77,7 @@ let fails = 0;
 
   t = await start({ geo: null }); p = t.page;
   await t.open(); await noHint(p);
-  await p.evaluate(() => localStorage.setItem('strokeLedger.v1', '{"settings":{"baseline":"h10"},"rounds":{"a":{"id":"a"')); await p.reload(); await p.waitForSelector('#tabs button');
+  await p.evaluate(() => localStorage.setItem('strokeLedger.v1', '{"settings":{"baseline":"h10"},"rounds":{"a":{"id":"a"')); await p.reload(); await t.list();
   t.ok((await p.evaluate(() => localStorage.getItem('strokeLedger.unreadable') || '')).includes('"rounds":{"a"') && /could not be read/.test(await t.text('#badData')), 'saved data that cannot be read is kept aside, and the golfer is told');
   const dl = p.waitForEvent('download'); await p.click('button[data-act=badSave]'); const f = await dl;
   t.ok(/unreadable data/.test(f.suggestedFilename()), 'and it can be saved as a file');
@@ -87,7 +87,7 @@ let fails = 0;
   // ---------- 5. a device that refuses to save
   await p.evaluate(() => { const o = Storage.prototype.setItem; window.__set = o; Storage.prototype.setItem = function (k, v) { if (k === 'strokeLedger.v1') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, k, v); }; });
   await newRound(p, 'sdcc-caobas'); await save(p, 'fwy', 150);
-  t.ok(/Not saved\. This device is not keeping/.test(await t.text('#notSaved')), 'when the device does not save, every screen says so, a round included');
+  t.ok(/Not saved\. What you enter now is lost/.test(await t.text('#notSaved')), 'when the device does not save, every screen says so, a round included');
   const dl2 = p.waitForEvent('download'); await p.click('button[data-act=rescueSave]'); const f2 = await dl2, txt = fs.readFileSync(await f2.path(), 'utf8');
   t.ok(Object.values(JSON.parse(txt).rounds).some(r => !r.example && r.holes[0].shots.length === 1), 'the backup it offers holds the shots just entered');
   await p.evaluate(() => { Storage.prototype.setItem = window.__set; }); await save(p, 'grn', 20);

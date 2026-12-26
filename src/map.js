@@ -191,15 +191,23 @@ const SLMap = (() => {
   }
   function gpsPause() { if (gps.id != null && navigator.geolocation) navigator.geolocation.clearWatch(gps.id); gps.id = null; }
   function gpsSet(on) { gps.want = !!on; try { localStorage.setItem(GK, on ? '1' : '0'); } catch (e) { /* ignore */ } if (on) gpsRun(); else { gpsPause(); gps.fix = null; gps.err = ''; } tell(); }
-  function gpsMode(m) { gps.mode = m === 'tap' ? 'tap' : 'live'; try { localStorage.setItem(MK, gps.mode); } catch (e) { /* ignore */ } if (gps.mode === 'tap') gpsPause(); else if (model) gpsRun(); tell(); }
+  function gpsMode(m) { gps.mode = m === 'tap' ? 'tap' : 'live'; try { localStorage.setItem(MK, gps.mode); } catch (e) { /* ignore */ } if (gps.mode === 'tap') gpsPause(); else if (model && model.gps !== false) gpsRun(); tell(); }
   // Live, the GPS sends a position every second or so: one 20 seconds old means it has stalled. In battery saver a position is asked for and shows for a minute.
   const fresh = () => gps.fix && Date.now() - gps.fix.t < (gps.mode === 'tap' ? 60000 : 20000) ? gps.fix : null;
   // Coming back to the app (phone unlocked at the next shot): where you were is forgotten, and the GPS starts again.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     if (gps.fix && Date.now() - gps.fix.t > 5000) { gps.fix = null; tell(); }
-    if (gps.want && gps.mode !== 'tap' && model) { gpsPause(); gpsRun(); }
+    if (gps.want && gps.mode !== 'tap' && model && model.gps !== false) { gpsPause(); gpsRun(); }
   });
+  // A GPS that goes quiet does not say so: no position comes and no error either. Its silence is looked for, so the numbers say how old they are instead of
+  // standing still as if you did. A phone that lies still may just have nothing new to say, so it is asked again before its position is let go.
+  let poked = 0;
+  setInterval(() => {
+    if (!model || document.hidden || !gps.want || !gps.fix) return; const age = Date.now() - gps.fix.t; if (age < 8000 || age > 90000) return;
+    if (gps.mode !== 'tap' && model.gps !== false && (age >= 20000 || poked !== gps.fix.t)) { poked = gps.fix.t; if (age >= 20000) gps.fix = null; gpsPause(); gpsRun(); }
+    tell();
+  }, 4000);
   /** A position taken now, for marking a spot. It waits for one measured in the last seconds and is not fooled by an older one the phone sends first.
       A phone that is standing still may send nothing new: then a position under 15 seconds old will do. Resolves with null when there is none in time. */
   function locate(ms) {
@@ -218,17 +226,67 @@ const SLMap = (() => {
     });
   }
 
+  /** A phone that was just unlocked can be 20 yards out at first. Wait a little for a position clearly better than the one it gave; null when none comes. */
+  function better(than, ms) {
+    return new Promise(res => {
+      if (!navigator.geolocation) return res(null);
+      let done = false, id = null, t = null;
+      const fin = v => { if (done) return; done = true; clearTimeout(t); subs.delete(look); if (id != null) navigator.geolocation.clearWatch(id); res(v); };
+      const look = () => { const f = gps.fix; if (f && f.t > than.t && f.acc <= than.acc * 0.6) fin(f); };
+      subs.add(look);
+      if (gps.id == null) { id = navigator.geolocation.watchPosition(take, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: ms }); if (done) navigator.geolocation.clearWatch(id); }
+      t = setTimeout(() => fin(null), ms);
+    });
+  }
+  /** The GPS is on and has not said yet where the phone is: just unlocked, or just switched on. */
+  const finding = () => gps.want && gps.mode !== 'tap' && gps.id != null && !gps.err && !fresh();
+
   /* ---------- the photo ---------- */
   const BLANK = { version: 8, sources: {}, layers: [{ id: 'sl-bg', type: 'background', paint: { 'background-color': '#16251d' } }] };
   const photo = { state: 'none', max: 18, credit: '' };          // none | ok | nokey | offline | denied
+  // Every tile of the photo goes through here. One that the signal drops is asked for again. The ones seen lately stay in memory while the app is open (they
+  // are never stored), and those of the next holes are fetched while nothing else is loading, so the photo is there when you reach the tee.
+  const PROTO = 'slphoto', TILES = new Map(), KEEP = 320;
+  /** One try at an address, given up after ms: on a bad signal a request can hang without ever failing. */
+  function pull(url, sig, ms) {
+    const c = new AbortController(), stop = () => c.abort(), t = setTimeout(stop, ms); sig.addEventListener('abort', stop, { once: true });
+    return fetch(url, { signal: c.signal }).then(r => { if (r.ok) return r.arrayBuffer(); const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });
+  }
+  async function pullHard(url, sig) {
+    for (let i = 0; ; i++) {
+      try { return await pull(url, sig, 12000); } catch (e) {
+        if (sig.aborted || i >= 2 || (e.status && e.status < 500 && e.status !== 429)) throw e;
+        await new Promise(res => { const t = setTimeout(res, 700 * (i + 1) * (i + 1)); sig.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
+        if (sig.aborted) throw e;
+      }
+    }
+  }
+  const missing = new Set();          // pieces of the photo on screen that never arrived
+  /** The bytes of a tile. Asking for one that is already on its way joins that request; it is dropped once nobody wants it any more. early: for a hole not reached yet. */
+  function tile(url, sig, early) {
+    let k = TILES.get(url);
+    if (k) { TILES.delete(url); TILES.set(url, k); }          // seen last, thrown out last
+    else {
+      const c = new AbortController(); k = { n: 0, done: false, early: true, stop: () => c.abort() }; const me = k;
+      k.p = pullHard(url, c.signal).then(b => { me.done = true; missing.delete(url); if (msgEl && !msgEl.hidden) tellPhoto(); return b; }, e => { if (TILES.get(url) === me) TILES.delete(url); if (!me.early && !c.signal.aborted && !(e.status && e.status < 500)) { missing.add(url); tellPhoto(); } throw e; });
+      TILES.set(url, k);
+      if (TILES.size > KEEP) for (const [u, o] of TILES) { if (o.done) TILES.delete(u); if (TILES.size <= KEEP) break; }
+    }
+    const mine = k; mine.n++; if (!early) mine.early = false;
+    if (sig) sig.addEventListener('abort', () => { if (--mine.n <= 0 && !mine.done) { if (TILES.get(url) === mine) TILES.delete(url); mine.stop(); } }, { once: true });
+    return mine.p;
+  }
   const PK = 'strokeLedger.photoZoom';
   const tileXY = (ll, z) => { const n = 2 ** z; return [Math.floor((ll[1] + 180) / 360 * n), Math.floor((1 - Math.asinh(Math.tan(ll[0] * rad)) / Math.PI) / 2 * n)]; };
-  const timed = (url, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); return fetch(url, { signal: c.signal }).finally(() => clearTimeout(t)); };
+  const timed = (url, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); return fetch(url, { signal: c.signal }).then(r => r.text().then(b => ({ status: r.status, json: () => JSON.parse(b) }))).finally(() => clearTimeout(t)); };          // the time counts until the whole answer is here: it can stop half way
   /** The sharpest photo level that exists at a spot. It differs by region, and asking for more returns a "no data" picture. */
   async function photoMax(ll, tmpl) {
     const cell = ll.map(v => v.toFixed(2)).join(',');
-    let memo = {}; try { memo = JSON.parse(localStorage.getItem(PK) || '{}'); } catch (e) { memo = {}; }
-    if (memo[cell] && Date.now() - memo[cell].t < 30 * 864e5) return memo[cell].z;
+    let memo = {}; try { memo = JSON.parse(localStorage.getItem(PK) || '{}') || {}; } catch (e) { memo = {}; }
+    const known = c => { const m = memo[c]; return m && m.z >= 16 && Date.now() - m.t < 30 * 864e5 ? m.z : 0; };
+    if (known(cell)) return known(cell);
+    const by = Object.keys(memo).find(c => { const p = c.split(','); return known(c) && Math.abs(p[0] - ll[0]) < 0.025 && Math.abs(p[1] - ll[1]) < 0.025; });          // the next hole of the same course: no need to ask again
+    if (by) return known(by);
     const m = /^(.*\/MapServer)\/tile\/\{z\}\/\{y\}\/\{x\}(\?.*)?$/.exec(tmpl || '');
     const roots = [];
     if (m) roots.push([m[1], (m[2] || '').replace(/^\?/, '')]);
@@ -244,33 +302,121 @@ const SLMap = (() => {
     }
     return 18;
   }
-  async function loadStyle(ll) {
-    const key = String(CFG().esriKey || '').trim();
-    if (!key) { photo.state = 'nokey'; return BLANK; }
-    try {
-      const r = await timed('https://basemapstyles-api.arcgis.com/arcgis/rest/services/styles/v2/styles/arcgis/imagery/standard?token=' + encodeURIComponent(key), 9000);
-      if (r.status === 401 || r.status === 403 || r.status === 498 || r.status === 499) { photo.state = 'denied'; return BLANK; }
-      const st = await r.json();
-      if (!st || st.error || !st.sources || !Array.isArray(st.layers)) { photo.state = st && st.error ? 'denied' : 'offline'; return BLANK; }
-      const ras = Object.values(st.sources).filter(s => s && s.type === 'raster');
-      photo.max = await photoMax(ll, ras[0] && ras[0].tiles && ras[0].tiles[0]);
-      ras.forEach(s => { s.maxzoom = Math.min(s.maxzoom == null ? 22 : s.maxzoom, photo.max); });
-      photo.credit = [...new Set(Object.values(st.sources).map(s => String((s && s.attribution) || '').replace(/<[^>]*>/g, '').trim()).filter(Boolean))].join('; ');
-      photo.state = 'ok';
-      return st;
-    } catch (e) { photo.state = 'offline'; return BLANK; }
+  const SK = 'strokeLedger.photoStyle';
+  /** What Esri says the photo is made of. It changes a few times a year at most, so the last answer is kept for a week: on a weak signal that is one long wait less. */
+  async function askStyle(key) {
+    const r = await timed('https://basemapstyles-api.arcgis.com/arcgis/rest/services/styles/v2/styles/arcgis/imagery/standard?token=' + encodeURIComponent(key), 9000);
+    const no = () => { const e = new Error('denied'); e.denied = true; return e; };
+    if (r.status === 401 || r.status === 403 || r.status === 498 || r.status === 499) throw no();
+    const st = await r.json();
+    if (st && st.error) throw no();
+    if (!st || !st.sources || !Array.isArray(st.layers)) throw new Error('shape');
+    try { localStorage.setItem(SK, JSON.stringify({ t: Date.now(), key, st })); } catch (e) { /* asked again next time */ }
+    return st;
   }
-  const PHOTO_MSG = { nokey: 'Satellite photo is off: the map key has not been added yet. Pins and distances still work.', denied: 'The map key was not accepted, so there is no satellite photo. Pins and distances still work.', offline: 'No connection for the satellite photo. Pins and distances still work.' };
+  function keptStyle(key) {
+    try { const j = JSON.parse(localStorage.getItem(SK) || 'null'); if (j && j.key === key && Date.now() - j.t < 7 * 864e5 && j.st && j.st.sources && Array.isArray(j.st.layers)) return j.st; } catch (e) { /* ask for it */ }
+    return null;
+  }
+  const forgetStyle = () => { try { localStorage.removeItem(SK); } catch (e) { /* ignore */ } };
+  const PHOTO_MSG = { nokey: 'Satellite photo is off: the map key has not been added yet. Pins and distances still work.', denied: 'The map key was not accepted, so there is no satellite photo. Pins and distances still work.', offline: 'No connection for the satellite photo. Pins and distances still work.', wait: 'Getting the satellite photo. Pins and distances work without it.' };
+  let job = false, again = null, pause = 2500, slow = null, mending = false, raster = null, laid = null;
+  function tellPhoto() {
+    const late = photo.state === 'none' && job && Date.now() - job > 1500, bare = photo.state === 'ok' && ![...TILES.values()].some(k => k.done);          // bare: Esri's answer was remembered, and not one piece of the photo has come
+    const t = PHOTO_MSG[late || (bare && !missing.size && Date.now() - laid.t > 1500) ? 'wait' : bare && missing.size ? 'offline' : photo.state] || '';
+    const put = (e, k, v) => { if (e && e[k] !== v) e[k] = v; }; put(msgEl, 'textContent', t); put(msgEl, 'hidden', !t);
+    if (attrEl) { put(attrEl, 'hidden', photo.state !== 'ok'); put(attrEl.lastChild, 'textContent', (photo.credit || 'Esri') + '. Map drawn with MapLibre.'); }
+  }
+  /** Lay the photo under the pins that are already there. */
+  function layPhoto(st, max, at) {
+    photo.max = max; raster = null; laid = { st, max, at, t: Date.now() };
+    photo.credit = [...new Set(Object.values(st.sources).map(s => String((s && s.attribution) || '').replace(/<[^>]*>/g, '').trim()).filter(Boolean))].join('; ');
+    if (st.glyphs) map.setGlyphs(st.glyphs);
+    if (st.sprite && typeof st.sprite === 'string') map.setSprite(st.sprite);
+    Object.keys(st.sources).forEach(id => {
+      if (map.getSource(id)) return; const s = Object.assign({}, st.sources[id]);
+      if (s.type === 'raster') { s.maxzoom = Math.min(s.maxzoom == null ? 22 : s.maxzoom, max); if (Array.isArray(s.tiles)) { if (!raster) raster = { id, tiles: s.tiles, size: s.tileSize || 512, max: s.maxzoom }; s.tiles = s.tiles.map(u => PROTO + '://' + u); } }
+      map.addSource(id, s);
+    });
+    st.layers.forEach(l => { if (!map.getLayer(l.id)) map.addLayer(l, 'sl-haz-f'); });
+    map.setMaxZoom(Math.min(21.5, max + 2.6));
+  }
+  /** Fetch the photo. The map is up without it, so the hole, the distances and marking a ball never wait for a signal; when there is none it is tried again. */
+  async function getPhoto() {
+    clearTimeout(again); const mine = map;
+    const key = String(CFG().esriKey || '').trim(); if (!key) { photo.state = 'nokey'; tellPhoto(); return; }
+    if (job || !ready || photo.state === 'ok' || photo.state === 'denied') return;
+    job = Date.now(); clearTimeout(slow); slow = setTimeout(tellPhoto, 1600);
+    try {
+      const kept = keptStyle(key), st = kept || await askStyle(key), ras = Object.values(st.sources).find(s => s && s.type === 'raster');
+      const at = lastCenter || (model && (model.center || model.tee)) || [map.getCenter().lat, map.getCenter().lng], max = await photoMax(at, ras && ras.tiles && ras.tiles[0]);
+      if (map !== mine) return;          // this map has been replaced meanwhile; the new one asks for itself
+      layPhoto(st, max, at); photo.state = 'ok'; pause = 2500;
+      if (kept) askStyle(key).catch(e => { if (e.denied) forgetStyle(); });          // the kept answer opened the photo; it is brought up to date behind it
+    } catch (e) { if (map !== mine) return; photo.state = e && e.denied ? 'denied' : 'offline'; if (e && e.denied) forgetStyle(); }
+    job = false; clearTimeout(slow); tellPhoto(); if (photo.state === 'ok') slow = setTimeout(tellPhoto, 1600);
+    if (photo.state === 'offline') { again = setTimeout(getPhoto, pause); pause = Math.min(30000, pause * 2); }
+  }
+  /** Pieces of the photo that never arrived are asked for again, when there is a signal or a few seconds later. The photo is laid anew only once they are here:
+      told to load a missing piece again, the map library tries to draw it at once and fails. */
+  async function mend() {
+    if (mending || !missing.size || !ready || !model || !laid || photo.state !== 'ok' || document.hidden || navigator.onLine === false) return;
+    mending = true; const mine = map, urls = [...missing].slice(-60); missing.clear(); let got = 0;
+    await Promise.all(urls.map(u => tile(u).then(() => { got++; }, () => {})));
+    mending = false; if (map !== mine || !ready || !laid) return;
+    if (got) relay(laid.max, laid.at);
+    if (missing.size) setTimeout(mend, 8000);
+  }
+  /** Take the photo off and lay it again. */
+  function relay(max, at) {
+    laid.st.layers.forEach(l => { if (map.getLayer(l.id)) map.removeLayer(l.id); }); Object.keys(laid.st.sources).forEach(id => { if (map.getSource(id)) map.removeSource(id); });
+    layPhoto(laid.st, max, at);
+  }
+  /** How sharp the photo gets differs by region, and pieces past that level do not exist. On a course somewhere else the level is asked again. */
+  async function otherPlace() {
+    const at = model && (model.center || model.tee), was = laid; if (!was || !at || !ok(at) || !was.at || photo.state !== 'ok' || dist(at, was.at) < 16000) return;
+    const mine = map, max = await photoMax(at, raster && raster.tiles[0]); if (map !== mine || laid !== was || !ready) return;
+    if (max === was.max) was.at = at; else relay(max, at);
+  }
+  const signal = () => { if (document.hidden || navigator.onLine === false) return; if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); };
+  window.addEventListener('online', signal); document.addEventListener('visibilitychange', signal);
+
+  /* ---------- the next holes' photo ---------- */
+  /** Every tile that a view of the photo needs. v: { center, zoom, bearing } in a box of W by H pixels. */
+  function cover(v, W, H) {
+    const out = new Set(); if (!raster) return out;
+    const world = 512 * 2 ** v.zoom, z = Math.max(0, Math.min(raster.max, Math.round(v.zoom + Math.log2(512 / raster.size)))), n = 2 ** z, co = Math.cos(v.bearing * rad), si = Math.sin(v.bearing * rad);
+    const mx = (v.center[1] + 180) / 360, my = (1 - Math.asinh(Math.tan(v.center[0] * rad)) / Math.PI) / 2, nx = Math.ceil(W / 14), ny = Math.ceil(H / 14);          // close together: a piece of which only a corner shows is needed too
+    for (let i = 0; i <= nx; i++) for (let j = 0; j <= ny; j++) {
+      const sx = (i / nx - 0.5) * (W + 12), sy = (j / ny - 0.5) * (H + 12), x = Math.floor((mx + (sx * co - sy * si) / world) * n), y = Math.floor((my + (sx * si + sy * co) / world) * n);
+      if (y >= 0 && y < n) out.add(raster.tiles[(((x % n) + n) % n + y) % raster.tiles.length].replace('{z}', z).replace('{x}', ((x % n) + n) % n).replace('{y}', y));
+    }
+    return out;
+  }
+  let early = null, earlyFor = '';
+  /** While the golfer plays this hole and its photo is in, fetch the next one's: the whole hole, its green, and the hole after that. */
+  function lookAhead() {
+    const list = model && model.mode === 'play' && model.ahead; if (!list || !raster || photo.state !== 'ok' || document.hidden || navigator.onLine === false) return;
+    const key = JSON.stringify(list); if (key === earlyFor) return; earlyFor = key; if (early) early.abort();
+    const c = early = new AbortController(), box = host.getBoundingClientRect(), W = box.width, Hh = box.height, urls = new Set(); if (W < 100 || Hh < 100) return;
+    list.forEach((g, i) => {
+      if (!g || !ok(g.t) || !okPoly(g.g)) return; const cen = centroid(g.g), brg = bearing(g.t, cen), top = map.getMaxZoom();
+      [fit([g.t].concat(g.g), brg, null, 20, W, Hh)].concat(i ? [] : [fit(g.g, brg, GREEN, 21, W, Hh)]).forEach(v => { v.zoom = Math.min(v.zoom, top); cover(v, W, Hh).forEach(u => urls.add(u)); });
+    });
+    const q = [...urls].filter(u => !TILES.has(u)), next = () => { const u = q.shift(); if (u && !c.signal.aborted) tile(u, c.signal, true).then(next, () => { if (!c.signal.aborted) earlyFor = ''; }); };          // a dead signal ends it; it is tried again on the next hole
+    for (let i = 0; i < 3; i++) next();
+  }
 
   /* ---------- the map ---------- */
-  let map = null, host = null, msgEl = null, attrEl = null, ready = false, making = false, model = null, H = {}, lastKey = null, lastCenter = null;
+  let map = null, host = null, msgEl = null, attrEl = null, ready = false, model = null, H = {}, lastKey = null, lastCenter = null, boxW = 0, boxH = 0, back = null;
   const LK = 'strokeLedger.mapAt';
-  const mk = {}, lists = { dot: [], vert: [] };
+  let mk = {}; const lists = { dot: [], vert: [] };
   const fc = feats => ({ type: 'FeatureCollection', features: feats });
   const lngs = pts => pts.map(p => [p[1], p[0]]);
   const poly = (ring, props) => ({ type: 'Feature', properties: props || {}, geometry: { type: 'Polygon', coordinates: [lngs(ring.concat([ring[0]]))] } });
   const line = (pts, props) => ({ type: 'Feature', properties: props || {}, geometry: { type: 'LineString', coordinates: lngs(pts) } });
-  const el = (cls, html) => { const d = document.createElement('div'); d.className = 'mk ' + cls; d.innerHTML = html || ''; d.addEventListener('click', e => e.stopPropagation()); return d; };
+  const NAMES = { tee:'Tee', flag:'Flag', ball:'Your ball', me:'You', aim:'Aim point', plan:'Aim point of the plan', dot:'Where a shot finished', v:'Point of the outline' };
+  const el = (cls, html) => { const d = document.createElement('div'), nm = NAMES[cls.replace('mk-', '')]; d.className = 'mk ' + cls; d.innerHTML = html || ''; if (nm) d.setAttribute('aria-label', nm); d.addEventListener('click', e => e.stopPropagation()); return d; };
   const ICON = {
     tee: '<b>T</b>',
     flag: '<svg width="26" height="34" viewBox="0 0 26 34" aria-hidden="true"><path d="M5 2v30" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M5 2v30" stroke="#14201c" stroke-width="2.2" stroke-linecap="round"/><path d="M6.2 3 24 9 6.2 15.5z" fill="#f5c518" stroke="#14201c" stroke-width="1.2" stroke-linejoin="round"/></svg>',
@@ -304,12 +450,15 @@ const SLMap = (() => {
     map.addLayer({ id: 'sl-pat-2', type: 'line', source: 'sl-pat', filter: ['==', ['get', 'k'], 2], paint: { 'line-color': '#ffffff', 'line-width': 1.6, 'line-dasharray': [2.5, 2] } });
     map.addLayer({ id: 'sl-pat-1', type: 'line', source: 'sl-pat', filter: ['==', ['get', 'k'], 1], paint: { 'line-color': '#ffffff', 'line-width': 2.2 } });
   }
-  const setData = (id, feats) => { const s = map && map.getSource(id); if (s) s.setData(fc(feats)); };
+  // Drawing the same thing again wakes the graphics chip for nothing, and a GPS fix comes every second: a source is written only when its content has changed.
+  const drawn = {};
+  const setData = (id, feats) => { const s = map && map.getSource(id); if (!s) return; const k = JSON.stringify(feats); if (drawn[id] === k) return; drawn[id] = k; s.setData(fc(feats)); };
   function drawMe() {
     if (!ready) return;
     const f = model && fresh() ? gps.fix : null;
     place(marker('me', 'mk-me', '<i></i>'), f && f.ll);
-    setData('sl-acc', f && f.acc > 4 && f.acc < 150 ? [poly(ellipse(f.ll, 0, f.acc * YD, f.acc * YD, 40))] : []);
+    const near = v => Math.round(v * 1e5) / 1e5, acc = f ? Math.round(f.acc) : 0;          // to about a yard: a phone that stands still draws nothing new
+    setData('sl-acc', f && f.acc > 4 && f.acc < 150 ? [poly(ellipse(f.ll.map(near), 0, acc * YD, acc * YD, 40))] : []);
   }
   // The ± figures are one direction at a time. A ring has to hold both at once, so it is drawn larger: 1.48 times holds 2 shots in 3, 2.45 times holds 19 in 20.
   const RING = [Math.sqrt(-2 * Math.log(1 / 3)), Math.sqrt(-2 * Math.log(0.05))];
@@ -330,9 +479,17 @@ const SLMap = (() => {
   function drawHaz(hz, on) {
     setData('sl-haz', (hz || []).map((h, i) => { const p = (h && h.p || []).filter(ok), q = { k: h && h.k, on: i === on }; return p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));
   }
+  // In a round the T, the flag and the ball stay put until they are tapped. Moving one changes the numbers, and a thumb that starts a scroll on it must not do that.
+  let up = '';
+  function lifted(id, m, can, note) {
+    const e = m.getElement(), free = can && (!model.lift || up === id); m.setDraggable(free); e.classList.toggle('up', !!(can && model.lift && up === id)); e.classList.toggle('stay', !free);
+    if (m._tap) return; m._tap = 1;
+    m.on('dragstart', () => { m._gone = true; }); m.on('dragend', () => { setTimeout(() => { m._gone = false; }, 60); });          // with a mouse a drag ends in a click as well
+    e.addEventListener('click', () => { if (m._gone || !model || !model.lift || !model[id + 'Drag']) return; up = up === id ? '' : id; sync(); if (H.note) H.note(up ? note : ''); });
+  }
   function sync() {
     if (!ready || !model) return;
-    const m = model, ed = m.mode === 'edit';
+    const m = model, ed = m.mode === 'edit'; if (m.key !== lastKey) up = '';
     drawHaz(m.haz, ed ? m.hz : null);
     setData('sl-green', m.green && m.green.length >= 3 ? [poly(m.green, { edit: ed })] : m.green && m.green.length === 2 ? [line(m.green, { edit: ed })] : []);
     // the ball's journey: a line through every known spot, broken where a spot is unknown
@@ -344,14 +501,14 @@ const SLMap = (() => {
     const D = many('dot', dots.length, () => { const k = new maplibregl.Marker({ element: el('mk-dot', '') }); k._on = false; return k; });
     dots.forEach(([p, label], j) => { D[j].getElement().textContent = String(label); place(D[j], p); });
     const tee = marker('tee', 'mk-tee', ICON.tee, { draggable: true });
-    tee.setDraggable(ed || !!m.teeDrag); place(tee, m.tee);
-    if (!tee._w) { tee._w = 1; tee.on('dragend', () => H.teeMove && H.teeMove(at(tee))); }
+    lifted('tee', tee, ed || !!m.teeDrag, 'Now drag the T to today\'s tee.'); place(tee, m.tee);
+    if (!tee._w) { tee._w = 1; tee.on('dragend', () => { up = ''; if (H.teeMove) H.teeMove(at(tee)); }); }
     const flag = marker('flag', 'mk-flag', ICON.flag, { draggable: true, anchor: 'bottom', offset: [8, 2] });
-    flag.setDraggable(!!m.flagDrag); place(flag, ed ? null : m.flag);
-    if (!flag._w) { flag._w = 1; flag.on('dragend', () => H.flagMove && H.flagMove(at(flag))); }
+    lifted('flag', flag, !!m.flagDrag, 'Now drag the flag to where the hole is cut.'); place(flag, ed ? null : m.flag);
+    if (!flag._w) { flag._w = 1; flag.on('dragend', () => { up = ''; if (H.flagMove) H.flagMove(at(flag)); }); }
     const ball = marker('ball', 'mk-ball', '<i></i>', { draggable: true });
-    place(ball, ed ? null : m.ball);
-    if (!ball._w) { ball._w = 1; ball.on('dragend', () => H.ballMove && H.ballMove(at(ball))); }
+    lifted('ball', ball, !m.lift || !!m.ballDrag, 'Now drag the pin to the right spot.'); place(ball, ed ? null : m.ball);
+    if (!ball._w) { ball._w = 1; ball.on('dragend', () => { up = ''; if (H.ballMove) H.ballMove(at(ball)); }); }
     place(marker('plan', 'mk-plan', ICON.plan), !ed && !m.aim ? m.planAim : null);
     const aim = marker('aim', 'mk-aim', ICON.aim, { draggable: true });
     place(aim, !ed && m.aim ? m.aim.pt : null);
@@ -370,27 +527,37 @@ const SLMap = (() => {
     });
     vs.forEach((p, i) => place(V[i], p));
     drawMe();
-    if (msgEl) { const t = PHOTO_MSG[photo.state] || ''; msgEl.textContent = t; msgEl.hidden = !t; }
-    if (attrEl) { attrEl.hidden = photo.state !== 'ok'; attrEl.lastChild.textContent = (photo.credit || 'Esri') + '. Map drawn with MapLibre.'; }
-    if (m.key !== lastKey) { lastKey = m.key; view(m.fit || 'hole', true); }
+    tellPhoto();
+    if (m.key !== lastKey) { lastKey = m.key; view(m.fit || 'hole', true); if (photo.state === 'offline') { pause = 2500; getPhoto(); } mend(); otherPlace(); }          // another hole or shot: a good moment to look for the photo again
+    oneFinger();
   }
-  /** Frame a set of points with a given direction pointing up the screen. */
-  function frame(pts, brg, pad, maxZ) {
-    pts = pts.filter(p => p && ok(p)); if (!map || !pts.length) return;
+  /** In a round one finger scrolls the page as long as the whole hole is in view, as a picture in any page does. Zoomed in, it moves the photo. Two fingers always do. */
+  let framed = 99, shown = null, lastView = 'hole';          // shown: the view the photo was put in last, to tell whether the golfer has moved it since
+  function oneFinger() {
+    if (!map || !map.cooperativeGestures) return; const page = !!model && model.lift && window.matchMedia && window.matchMedia('(pointer:coarse)').matches && map.getZoom() < framed + 0.35;
+    if (page !== map.cooperativeGestures.isEnabled()) map.cooperativeGestures[page ? 'enable' : 'disable']();
+  }
+  const GREEN = { t: 48, b: 26, l: 34, r: 78 };          // room around a green: the flag stands above it, the buttons are on its right
+  /** The view that shows a set of points in a box of W by Hh pixels, with a given direction pointing up the screen. */
+  function fit(pts, brg, pad, maxZ, W, Hh) {
     const o = pts[0], th = brg * rad, co = Math.cos(th), si = Math.sin(th);
     const rot = pts.map(p => { const v = toXY(o, p); return [v[0] * co - v[1] * si, v[0] * si + v[1] * co]; });     // x across the screen, y up it
     const xs = rot.map(p => p[0]), ys = rot.map(p => p[1]);
     let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const box = host.getBoundingClientRect(), W = Math.max(120, box.width), Hh = Math.max(120, box.height);
-    const P = Object.assign({ t: 38, b: 44, l: 34, r: 70 }, pad || {});
+    const P = Object.assign({ t: 38, b: Hh < 420 ? 30 : 44, l: 34, r: 70 }, pad || {});
     const ydPerPx = Math.max((x1 - x0) / Math.max(40, W - P.l - P.r), (y1 - y0) / Math.max(40, Hh - P.t - P.b), 0.02);
     x0 -= P.l * ydPerPx; x1 += P.r * ydPerPx; y0 -= P.b * ydPerPx; y1 += P.t * ydPerPx;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, c = toLL(o, [cx * co + cy * si, -cx * si + cy * co]);
-    const zoom = Math.log2(78271.517 * Math.cos(c[0] * rad) / (ydPerPx / YD));
-    map.jumpTo({ center: [c[1], c[0]], zoom: Math.min(zoom, maxZ || 20.5), bearing: brg });
+    return { center: c, zoom: Math.min(Math.log2(78271.517 * Math.cos(c[0] * rad) / (ydPerPx / YD)), maxZ || 20.5), bearing: brg };
+  }
+  /** Frame a set of points on the map. */
+  function frame(pts, brg, pad, maxZ) {
+    pts = pts.filter(p => p && ok(p)); if (!map || !pts.length) return;
+    const box = host.getBoundingClientRect(), v = fit(pts, brg, pad, maxZ, Math.max(120, box.width), Math.max(120, box.height));
+    framed = Math.min(v.zoom, map.getMaxZoom()); map.jumpTo({ center: [v.center[1], v.center[0]], zoom: v.zoom, bearing: v.bearing }); const k = map.getCenter(); shown = { lng: k.lng, lat: k.lat, z: map.getZoom() }; oneFinger();
   }
   function view(kind, quiet) {
-    if (!ready || !model) return;
+    if (!ready || !model) return; lastView = kind;
     const m = model, g = m.green && m.green.length >= 3 ? m.green : null, c = g ? centroid(g) : null, me = fresh() ? gps.fix.ll : null;
     if (m.mode === 'edit') {
       if (kind === 'me') { if (me) map.jumpTo({ center: [me[1], me[0]], zoom: Math.max(map.getZoom(), 17.5) }); return; }
@@ -401,37 +568,75 @@ const SLMap = (() => {
     }
     if (!g) { const p = m.tee || m.center; if (p && ok(p)) map.jumpTo({ center: [p[1], p[0]], zoom: 17, bearing: 0 }); return; }
     const near = me && dist(me, c) < 900 ? me : null;
-    if (kind === 'green') { const from = near || m.from || m.tee || c; frame(g, from === c ? 0 : bearing(from, c), { t: 50, b: 60, l: 50, r: 84 }, 21); return; }
+    if (kind === 'green') { const from = near || m.from || m.tee || c; frame(g, from === c ? 0 : bearing(from, c), GREEN, 21); return; }
     if (kind === 'me' && !near) { if (!quiet && H.note) H.note(me ? 'You are too far from this hole to show on its map.' : 'No GPS position yet.'); return; }
     const from = kind === 'me' ? near : kind === 'shot' ? (m.from || m.tee) : (m.tee || m.from);
     if (!from) { frame(g, 0, null, 20); return; }
     const pts = kind === 'hole' ? [m.tee, m.from].concat(m.path || [], g, [m.ball]) : [from].concat(g, [m.ball, m.aim && m.aim.pt]);
     frame(pts, bearing(from, c), null, 20);
   }
-  async function make() {
-    if (map || making || !window.maplibregl) return;
-    making = true;
+  /** Build the map, once. It starts on a plain ground and is ready at once; the photo is laid under the pins when it comes. */
+  function make() {
+    if (map || !window.maplibregl) return;
     let c = (model && (model.center || model.tee || (model.green && model.green[0]))) || null;
     if (!c || !ok(c)) { try { c = JSON.parse(localStorage.getItem(LK) || 'null'); } catch (e) { c = null; } }
     if (!c || !ok(c)) c = fresh() ? gps.fix.ll : [18.43733, -69.99003];
-    const style = await loadStyle(c);
     try {
-      map = new maplibregl.Map({ container: host, style, center: [c[1], c[0]], zoom: 16, attributionControl: false, maxZoom: Math.min(21.5, photo.max + 2.6), minZoom: 3,
-        maxPitch: 0, pitchWithRotate: false, touchPitch: false, dragRotate: false, fadeDuration: 0, clickTolerance: 6 });
-    } catch (e) { making = false; host.innerHTML = '<p class="mapfail">The map could not start on this device. Shots can still be entered by hand.</p>'; return; }
+      if (!make.proto) { maplibregl.addProtocol(PROTO, (q, a) => tile(q.url.slice(PROTO.length + 3), a && a.signal).then(data => ({ data }))); make.proto = true; }
+      map = new maplibregl.Map({ container: host, style: BLANK, center: [c[1], c[0]], zoom: 16, attributionControl: false, maxZoom: Math.min(21.5, photo.max + 2.6), minZoom: 3,
+        maxPitch: 0, pitchWithRotate: false, touchPitch: false, dragRotate: false, fadeDuration: 0, clickTolerance: 6,
+        trackResize: false, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) });          // the photo has no more detail than this: a third fewer dots a side to paint keeps the phone cooler
+    } catch (e) { map = null; host.innerHTML = '<p class="mapfail">The map could not start on this device. Shots can still be entered by hand.</p>'; return; }
+    boxW = host.clientWidth; boxH = host.clientHeight;
     map.touchZoomRotate.enable(); map.touchZoomRotate.disableRotation(); map.doubleClickZoom.disable(); map.keyboard.disable();       // two fingers zoom; quick taps never zoom or turn the photo
-    const start = () => { if (ready) return; try { addOverlays(); } catch (e) { return; } ready = true; making = false; lastKey = null; sync(); };
+    const mine = map, start = () => { if (ready || map !== mine) return; try { addOverlays(); } catch (e) { return; } ready = true; lastKey = null; sync(); if (back && model && back.key === model.key) map.jumpTo(back.at); back = null; getPhoto(); };
     map.once('style.load', start); map.once('load', start);
     map.on('click', e => { if (H.tap) H.tap(r6([e.lngLat.lat, e.lngLat.lng])); });
-    map.on('moveend', () => { const k = map.getCenter(); lastCenter = r6([k.lat, k.lng]); try { localStorage.setItem(LK, JSON.stringify(lastCenter)); } catch (e) { /* ignore */ } });
-    map.on('error', () => { /* a tile that fails to load is not worth stopping for */ });
+    map.on('moveend', () => { const k = map.getCenter(); lastCenter = r6([k.lat, k.lng]); clearTimeout(make.t); make.t = setTimeout(() => { try { localStorage.setItem(LK, JSON.stringify(lastCenter)); } catch (e) { /* ignore */ } }, 400); });
+    map.on('idle', lookAhead); map.on('zoomend', oneFinger);
+    let soon = null; map.on('error', () => { if (missing.size && !soon) soon = setTimeout(() => { soon = null; mend(); }, 6000); });          // a tile that did not arrive is not worth stopping for: it is asked for again
+    // A phone takes the graphics away from an app in the background. What it gives back is empty, and drawing on with it fails at every frame: start a new map.
+    map.on('webglcontextlost', () => { lost = true; ready = false; mine.triggerRepaint = () => {}; setTimeout(revive, 1200); });          // this map draws no more: it has nothing left to draw with
+    if (!make.eyes) { make.eyes = true; host.addEventListener('webglcontextrestored', e => { e.stopPropagation(); if (lost) setTimeout(revive, 0); }, true);          // caught on its way in: the map library would go on with tiles that are no longer there
+      if (window.ResizeObserver) new ResizeObserver(fitBox).observe(host); else window.addEventListener('resize', fitBox); document.addEventListener('visibilitychange', () => setTimeout(revive, 60)); }
   }
+  let lost = false;
+  /** A new map in place of one that lost its graphics. The tiles are still in memory, so the photo is back at once. */
+  function revive() {
+    if (!lost || !map || document.hidden) return; lost = false;
+    const was = map, c = was.getCenter(), at = { center: [c.lng, c.lat], zoom: was.getZoom(), bearing: was.getBearing() }, key = lastKey;
+    clearTimeout(again); map = null; ready = false; job = false; raster = null; laid = null; missing.clear(); photo.state = 'none'; earlyFor = '';
+    Object.keys(mk).forEach(k => { delete mk[k]; }); lists.dot = []; lists.vert = []; Object.keys(drawn).forEach(k => { delete drawn[k]; });
+    try { was.remove(); } catch (e) { /* it had nothing left to give back */ }
+    host.textContent = ''; back = { key, at }; if (model) make();
+  }
+  /** Tell the map its box has another size. Only then: it clears the photo and paints it again. */
+  function fitBox() { if (!map || !host.isConnected) return; const w = host.clientWidth, h = host.clientHeight; if (w && h && (w !== boxW || h !== boxH)) { const k = map.getCenter(), same = shown && Math.abs(k.lng - shown.lng) < 1e-7 && Math.abs(k.lat - shown.lat) < 1e-7 && Math.abs(map.getZoom() - shown.z) < 0.01; boxW = w; boxH = h; map.resize(); if (same && model) view(lastView, true); } }
   // With a mouse, letting go of a pin outside the photo would leave it stuck to the pointer: the map never hears the release.
   // End the drag where the pin last was. (A finger does not have this problem: its release always reaches the pin.)
   document.addEventListener('mouseup', e => {
     if (!map || map.getCanvasContainer().contains(e.target)) return;
     Object.values(mk).concat(lists.dot, lists.vert).forEach(k => { if (k._state && k._state !== 'inactive' && typeof k._onUp === 'function') k._onUp(); });
   }, true);
+  /** The map library is the largest thing the app loads. It is fetched once the first screen is up, so on a thin signal the app opens without waiting for it. */
+  let libJob = null;
+  function lib() {
+    if (window.maplibregl) return Promise.resolve();
+    if (!libJob) libJob = new Promise((res, rej) => {
+      const css = document.createElement('link'), js = document.createElement('script');
+      const no = () => { css.remove(); js.remove(); libJob = null; rej(new Error('map library')); };
+      css.rel = 'stylesheet'; css.href = 'vendor/maplibre-gl.css'; css.onload = () => document.head.append(js); css.onerror = no; js.src = 'vendor/maplibre-gl.js'; js.onload = () => res(); js.onerror = no;          // the sheet first: without it every pin stands in the wrong place
+      document.head.insertBefore(css, document.head.querySelector('style'));          // before the app's own styles, which have the last word
+    });
+    return libJob;
+  }
+  const FAIL = '<p class="mapfail">The map could not load. It is tried again when there is a signal. Distances and shots can still be entered by hand.</p>';
+  let libWait = false;
+  function getLib() {
+    if (libWait) return; libWait = true; if (!host.firstChild) host.innerHTML = '<p class="mapfail">Getting the map…</p>';
+    lib().then(() => { libWait = false; host.textContent = ''; if (model) { make(); subs.forEach(f => { try { f(gps); } catch (e) { /* a listener failed: keep going */ } }); } }, () => { libWait = false; host.innerHTML = FAIL; clearTimeout(getLib.t); if (model) getLib.t = setTimeout(() => { if (model && !map) getLib(); }, 8000); });
+  }
+  window.addEventListener('online', () => { if (model && !map && !window.maplibregl) getLib(); });
   /** Put the map in a slot of the page and draw the model. Called after every render; the map itself is built once and moved. */
   function show(slot, m, handlers) {
     model = m; H = handlers || {};
@@ -443,15 +648,15 @@ const SLMap = (() => {
       attrEl.innerHTML = '<button type="button" aria-expanded="false">Powered by Esri <i>i</i></button><p hidden></p>';
       attrEl.firstChild.addEventListener('click', () => { const p = attrEl.lastChild; p.hidden = !p.hidden; attrEl.firstChild.setAttribute('aria-expanded', String(!p.hidden)); });
     }
-    if (host.parentNode !== slot) { slot.appendChild(host); slot.appendChild(msgEl); slot.appendChild(attrEl); if (map) map.resize(); }
-    if (!window.maplibregl) { host.innerHTML = '<p class="mapfail">The map could not load. Check the connection and open the app again. Shots can still be entered by hand.</p>'; return; }
-    if (!map) make(); else sync();
-    if (gps.want) gpsRun();
+    if (host.parentNode !== slot) { slot.appendChild(host); slot.appendChild(msgEl); slot.appendChild(attrEl); }
+    if (gps.want && m.gps !== false) gpsRun(); else if (m.gps === false) gpsPause();
+    if (!window.maplibregl) { getLib(); return; }
+    if (!map) make(); else { fitBox(); sync(); }
   }
   /** The page no longer shows a map: stop the GPS so it does not drain the battery. */
-  function hide() { model = null; if (host && host.parentNode) { host.parentNode.removeChild(host); [msgEl, attrEl].forEach(x => x.parentNode && x.parentNode.removeChild(x)); } gpsPause(); }
+  function hide() { model = null; if (early) { early.abort(); earlyFor = ''; } if (host && host.parentNode) { host.parentNode.removeChild(host); [msgEl, attrEl].forEach(x => x.parentNode && x.parentNode.removeChild(x)); } gpsPause(); }
 
   return { YD, RING, HAZ, okHaz, bestLine, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, span, ellipse, circle, bestAim, toXY, toLL,
-    gps, fresh, locate, gpsSet, gpsMode, onGps: f => { subs.add(f); return () => subs.delete(f); }, show, hide, view, photo, hasKey: () => !!String(CFG().esriKey || '').trim(), lib: () => !!window.maplibregl,
-    mapCenter: () => lastCenter, redraw: sync, _map: () => map, _ready: () => ready };
+    gps, fresh, finding, locate, better, gpsSet, gpsMode, onGps: f => { subs.add(f); return () => subs.delete(f); }, show, hide, view, photo, hasKey: () => !!String(CFG().esriKey || '').trim(), lib,
+    mapCenter: () => lastCenter, redraw: sync, _map: () => map, _ready: () => ready, _photoDone: () => ready && !job && photo.state !== 'none', _tiles: TILES };
 })();

@@ -21,9 +21,9 @@ let fails = 0;
   t.ok(await p.getAttribute('button[data-act=nrLog][data-v=shot]', 'aria-pressed') === 'true', 'a new round logs every shot unless the golfer chooses otherwise');
   await p.click('button[data-act=nrLog][data-v=hole]'); await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   t.ok((await real(t))[0].log === 'hole' && await p.locator('#quick').count() === 1 && await p.locator('form.pad').count() === 0, 'one entry per hole: the entry card takes the place of the shot pad');
-  await p.click('button[data-act=qGo]');
+  await p.click('#dock button[data-act=qGo]');
   const fit = await p.evaluate(() => [document.querySelector('#quick').getBoundingClientRect().top, document.querySelector('#quick button[data-act=qOk]').getBoundingClientRect().bottom, document.querySelector('#tabs').getBoundingClientRect().top, Math.min(...[...document.querySelectorAll('#quick .qb')].map(b => b.getBoundingClientRect().height)), Math.min(...[...document.querySelectorAll('#quick .qb')].map(b => b.getBoundingClientRect().width))]);
-  t.ok(fit[0] >= 0 && fit[1] < fit[2], 'Log on the photo jumps to the card, and all its questions fit on an iPhone screen in Safari', fit.map(Math.round));
+  t.ok(fit[0] >= 0 && fit[1] < fit[2], 'Log at the bottom of the screen jumps to the card, and all its questions fit on an iPhone screen in Safari', fit.map(Math.round));
   t.ok(fit[3] >= 40 && fit[4] >= 40, 'every button is at least 40 by 40', fit.slice(3).map(Math.round));
 
   // ---------- 2. a hole, tap by tap: par 4, right rough, water, on in 4, two putts from 25 feet, double
@@ -126,7 +126,7 @@ let fails = 0;
       hs.push({ cid: 'sdcc-caobas', n: k + 1, par, yards: Y[k], shots: [], done: true, ok, card: { s: reach + putts + (ok ? 0 : rnd() < .5 ? 1 : 0), p: putts, t: dir, pen: '', fp, c: rnd() < .7 ? 'D' : '3W', ...(rnd() < .1 ? { tp: 1, pen: 'W' } : {}) } }); }
     hs.forEach(h => { if (h.card.pen) h.card.s += 1; }); return hs; };
   const load = hs => p.evaluate(hs => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); d.rounds = {}; for (let i = 0; i < hs.length; i += 9) d.rounds['r' + i] = { id: 'r' + i, date: '2026-0' + (3 + Math.floor(i / 81)) + '-0' + (1 + i / 9 % 9), createdAt: i, updatedAt: 1, log: 'hole', segs: [{ courseId: 'sdcc-caobas', name: 'SDCC Caobas', tee: 'Blue' }], holes: hs.slice(i, i + 9) }; d.settings.baseline = 'h10'; localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); }, hs);
-  const H = mk(72, 11); await load(H); await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#tabs button[data-view=stats]'); await p.click('button[data-act=statRange][data-v=all]');
+  const H = mk(72, 11); await load(H); await p.reload(); await t.list(); await p.click('#tabs button[data-view=stats]'); await p.click('button[data-act=statRange][data-v=all]');
   const exp = await p.evaluate(hs => hs.map(h => ({ tee: SGE.expected('tee', h.yards, 'h10'), fp: SGE.expected('grn', h.card.fp, 'h10') })), H);
   const rec = H.map((h, i) => ({ par: h.par, c: h.card.c, t: h.card.t, tp: h.card.tp, ok: h.ok, over: h.card.s - h.par, fp: h.card.fp, putts: h.card.p, sg: exp[i].tee - h.card.s, putt: exp[i].fp - h.card.p })).map(x => Object.assign(x, { green: x.sg - x.putt }));
   const sum = (xs, f) => xs.reduce((s, x) => s + f(x), 0), avg = (xs, f) => sum(xs, f) / xs.length;
@@ -145,21 +145,21 @@ let fails = 0;
   t.ok(/length of the first putt/.test(await t.text('#view')) && await p.locator('.chartbox svg path').count() > 0, 'Round by round: putting has bars from one-entry rounds');
   await p.click('button[data-act=trend][data-v=ott]');
   t.ok(/No shot-logged rounds in this filter yet/.test(await t.text('#view')), 'and the tee shots honestly have none');
-  await load(H.slice(0, 9)); await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#tabs button[data-view=stats]');
+  await load(H.slice(0, 9)); await p.reload(); await t.list(); await p.click('#tabs button[data-view=stats]');
   t.ok(/Once there are 10 holes of each kind/.test(await t.text('#decisions')), 'nine holes: no comparison of decisions yet');
   await p.click('#tabs button[data-view=courses]'); await p.click('.chips button[data-id="sdcc-caobas"]'); await p.click('button[data-act=openHole][data-n="1"]');
   t.ok(/Tee club/i.test(await t.text('.detail')) && (await t.text('.detail')).includes(H[0].card.c === 'D' ? 'Driver' : '3-wood'), "a hole's history lists the tee clubs from one-entry rounds", await t.text('.detail'));
 
   // ---------- 10. files: a backup keeps it all, odd values are tidied, a scorecard of the same round is left out
   await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); Object.assign(d.rounds.r0.holes[0].card, { fp: '<img src=x onerror=alert(1)>', c: '<b>x</b>', s: '5' }); d.rounds.r0.holes[0].ok = 'yes'; localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); });
-  await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#tabs button[data-view=rounds]'); await p.click('.rcard[data-id="r0"]');
+  await p.reload(); await t.list(); await p.click('#tabs button[data-view=rounds]'); await p.click('.rcard[data-id="r0"]');
   t.ok(await p.locator('#view img, #view b b').count() === 0 && (await p.locator('#quick').count()) === 1, 'odd values in a file never reach the page as code');
-  await load(H.slice(0, 9)); await p.reload(); await p.waitForSelector('#tabs button'); await p.click('#setupBtn');
+  await load(H.slice(0, 9)); await p.reload(); await t.list(); await p.click('#setupBtn');
   const book = (rows, name) => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Scorecards'); const f = path.join(__dirname, 'out', name); fs.writeFileSync(f, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })); return f; };
   const card = (date, f) => H.slice(0, 9).map((h, i) => ({ Date: date, Course: 'SDCC Caobas', Tee: 'Blue', Hole: i + 1, Par: h.par, Yards: h.yards, Score: f(h.card.s, i), Putts: h.card.p }));
   const pick = async f => { await p.setInputFiles('#tg-file', f); await p.waitForFunction(() => /Import \d+ round|Nothing new to import/.test(document.querySelector('#tg-file').closest('section').textContent), null, { timeout: 20000 }); return (await p.locator('#tg-file').evaluate(el => el.closest('section').innerText)).replace(/\s+/g, ' '); };
   let s = await pick(book(card('2026-03-01', x => x), 't13-same.xlsx'));
-  t.ok(/Nothing new to import/.test(s) && /1 round you logged in this app is left out, so it does not count twice/.test(s), 'a scorecard file with a round already logged here: left out, and said so', s);
+  t.ok(/Nothing new to import/.test(s) && /1 round already here is left out, so it does not count twice/.test(s), 'a scorecard file with a round already logged here: left out, and said so', s);
   await p.click('button[data-act=grintCancel]');
   s = await pick(book(card('2026-03-01', (x, i) => i === 2 ? x + 1 : x), 't13-one-off.xlsx'));
   t.ok(/Nothing new to import/.test(s), 'also when one score was corrected in the other app');

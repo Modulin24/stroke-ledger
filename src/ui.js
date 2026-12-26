@@ -2,6 +2,14 @@
 'use strict';
 const E = SGE;
 const $ = s => document.querySelector(s);
+let cardWatch = null;
+/** One entry per hole: once the questions are on the screen the bar that leads to them would only cover them. */
+function watchCard() {
+  if (cardWatch) { cardWatch.disconnect(); cardWatch = null; } const q = $('#quick'), bar = $('#dock'); if (!q || !bar || !window.IntersectionObserver) return;
+  const see = on => { const b = $('#dock'); if (b) b.classList.toggle('away', on && !b.classList.contains('done')); };
+  const r = q.getBoundingClientRect(); see(r.top < window.innerHeight * 0.55 && r.bottom > 0);
+  cardWatch = new IntersectionObserver(es => see(es[es.length - 1].isIntersecting), { rootMargin:'0px 0px -45% 0px' }); cardWatch.observe(q);
+}
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const clone = x => JSON.parse(JSON.stringify(x));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -39,7 +47,8 @@ const S = {
     courseId:null, openHole:null, editCard:false, aimMode:'tee', aimCourse:'', aimHole:'',
     tee:{ len:400, fw:30, l1:8, lType:'rec', r1:8, rType:'rec', clubs:null },
     ap:{ dist:150, lie:'fwy', club:'', gw:25, gd:30, px:12, py:15, left:'rgh', right:'rgh', short:'fwy', long:'rgh' },
-    calc:{ l0:'fwy', d0:150, l1:'grn', d1:25, holed:false, pen:0 }, expLie:'fwy', backup:'', aim:null, mapEd:null, gp:null, meas:null, adv:null, qAll:false, qMore:false }
+    calc:{ l0:'fwy', d0:150, l1:'grn', d1:25, holed:false, pen:0 }, expLie:'fwy', backup:'', aim:null, mapEd:null, gp:null, meas:null, adv:null, qAll:false, qMore:false,
+    pads:{}, last:null, mark:null, dkClub:false, newer:false, storing:0, pracEnd:false, edNote:null }
 };
 // Saved data and backup files are tidied before use: numbers are made numbers, so nothing typed into a file can end up in the page as code.
 const nz = (v, d = 0) => { const n = +v; return v == null || v === '' || !isFinite(n) ? d : n; };
@@ -47,11 +56,14 @@ const objs = a => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'obj
 // The most each number box takes, in yards. Past these it is a slip of the thumb (1300 for 130), and looking for the best aim over ground that size locks the screen.
 const MOST = { carry:400, total:400, lat:80, depth:80, side:60, gw:80, gd:80, px:80, py:80, dist:700, len:900, fw:200, l1:200, r1:200 };
 /** The number typed in box k, or was (what the box held) when it is not a number that box takes. */
+const LEFT = { grn:200, off:700 };          // the most a ball can have left: feet on the green, yards elsewhere
+const tooFar = (d, lie) => d > (lie === 'grn' ? LEFT.grn : LEFT.off) ? `${dist(d)} ${lie === 'grn' ? 'feet is longer than any putt. If those are yards, tap where the ball lies.' : 'yards left cannot be right.'} Check the number.` : '';
 const typed = (k, t, was) => { const v = pf(t); return v >= 0 && v <= MOST[k] ? v : was; };
 const within = (k, v) => Math.max(k === 'side' ? -MOST[k] : 0, Math.min(MOST[k], nz(v)));          // the same limits for a bag that comes from a file
 function normSettings(s) {
   const d = defSettings(), b = objs(s && s.bag); s = Object.assign({}, d, s || {});
   s.bag = b.length ? b.map(c => Object.assign({}, c, { id:String(c.id || uid()), name:String(c.name || 'Club'), carry:within('carry', c.carry), total:within('total', c.total), lat:within('lat', c.lat), depth:within('depth', c.depth), side:within('side', c.side) })) : d.bag;
+  if (s.gone && typeof s.gone === 'object') { const g = {}; Object.keys(s.gone).slice(0, 200).forEach(id => { g[id] = String(s.gone[id]).slice(0, 60); }); s.gone = g; } else delete s.gone;
   if (!E.BASES[s.baseline]) s.baseline = 'h10';
   s.argYards = +s.argYards || 50; s.wedgeYards = +s.wedgeYards || 150;
   return s;
@@ -74,34 +86,44 @@ function normRounds(rs) {
 const LS_BAD = 'strokeLedger.unreadable';
 let lastText = null;            // the saved copy, as this window last read or wrote it
 let notSaved = false;           // true while the device refuses to keep the data
+const HAS = 'strokeLedger.has'; let hasMark = false, unread = false, blank = 0;          // blank: nothing was found when the app opened (2 while it is starting). hasMark: a mark that this device holds rounds; unread: it does, but would not hand them over when the app opened
+const readLocal = () => { try { return localStorage.getItem(LS); } catch (e) { return null; } };
 /** Put a saved copy of the data into the app. A damaged copy throws before anything in the app has changed. */
 function takeState(j) {
   const s = normSettings(j.settings), c = normCourses(j.courses), r = normRounds(j.rounds);
   S.settings = s; S.courses = c; S.rounds = r; S.dirty = Object.assign({ s:false, c:false, r:{} }, j.dirty || {}); S.tomb = j.tomb || {};
 }
+function datePlans(list) { let did = false; list.forEach(c => c.holes.forEach(x => { if (x.plan && x.plan.ag && !x.plan.at) { x.plan.at = Date.now(); did = true; } })); return did; }
 function loadLocal() {
-  let raw = null, ok = false, seeded = false;
-  try { raw = localStorage.getItem(LS); } catch (e) { /* storage unavailable: run from memory */ }
+  let raw = readLocal(), ok = false, seeded = false;
+  if (!raw || raw === 'null') raw = readLocal();          // a phone can fail once to hand over what it holds: ask again before taking it for a new one
+  try { hasMark = localStorage.getItem(HAS) === '1'; } catch (e) { /* no storage */ }
+  unread = hasMark && (!raw || raw === 'null');          // nothing is written over rounds that are there but could not be read
+  if (!raw || raw === 'null') blank = 2;
   if (raw && raw !== 'null') {
-    try { takeState(JSON.parse(raw)); ok = true; lastText = raw; }
+    try { takeState(JSON.parse(raw)); ok = true; lastText = raw; markHas(); }
     catch (e) { try { localStorage.setItem(LS_BAD, raw); } catch (e2) { /* no room for a copy */ } }          // never overwrite data that could not be read: keep it aside
   }
   if (!ok) { try { const el = document.getElementById('seed'); if (el) { takeState(JSON.parse(el.textContent)); seeded = true; } } catch (e) { /* no starter data: start empty */ } }
-  if (seeded) saveLocal();
-  mergeGeo();
+  const old = datePlans(S.courses.list);          // a plan from an older version carries no time: it counts from now on, not for the drives before it
+  if (seeded || (old && !unread)) saveLocal();
+  mergeGeo(); if (blank) { blank = 1; setTimeout(() => { saveLocal(); if (notSaved) render(); }, 1500); }
 }
 function saveLocal() {
-  if (practice) return;
+  if (practice || unread || blank === 2) return;
+  if (blank) { blank = 0; if (takeOther(readLocal())) { if (!S.ui.last && !S.ui.roundId) takePlace(); setTimeout(render, 0); return; } }          // a phone that was slow to hand over the rounds may have them by now: never write over them unseen
   try { const t = JSON.stringify({ settings:S.settings, courses:S.courses, rounds:S.rounds, dirty:S.dirty, tomb:S.tomb }); localStorage.setItem(LS, t); lastText = t; notSaved = false; } catch (e) { notSaved = true; }
+  if (!notSaved) markHas();
 }
+function markHas() { if (hasMark || !Object.values(S.rounds).some(r => !r.example && hasPlay(r))) return; hasMark = true; try { localStorage.setItem(HAS, '1'); } catch (e) { /* marked the next time */ } }
 /** Another window of the app on this device saved something: take its copy, so that two open windows never overwrite each other. */
 function takeOther(txt) {
   if (!txt || txt === lastText) return false;
   let j = null; try { j = JSON.parse(txt); } catch (e) { return false; }
   if (!j || typeof j !== 'object') return false;
-  if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds }); lastText = txt; return false; }
+  if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds, pads:JSON.parse(practice).pads }); lastText = txt; return false; }
   try { takeState(j); } catch (e) { return false; }
-  lastText = txt;
+  lastText = txt; unread = false;
   if (S.ui.roundId && !S.rounds[S.ui.roundId]) S.ui.roundId = null;
   return true;
 }
@@ -111,6 +133,84 @@ function wake() {
   let txt = null; try { txt = localStorage.getItem(LS); } catch (e) { /* no storage */ }
   const other = takeOther(txt), newDay = S.ui.view === 'rounds' && !curRound() && !!S.ui.nr.auto && S.ui.nr.auto !== today();
   if (other || newDay) render();
+}
+
+/* ---------- where you were: a phone often throws the app out of memory between two shots ---------- */
+const HERE = 'strokeLedger.here';
+let hereWas = '';
+const padWorth = p => !!(p && ((!p.soft && (p.g || p.d)) || p.m || p.p || p.own || p.lieOwn || p.d0t));          // the golfer has put something on the shot pad (soft: a pin the GPS has not confirmed yet)
+/** The golfer goes on by hand: the GPS is not waited for any more, and a pin it has not confirmed goes. */
+const byHand = p => { S.ui.mark = null; if (p.soft) { delete p.g; delete p.gps; p.gft = p.soft = 0; } };
+/** Leave this hole's shot pad. What is half filled in is kept, and is there again when the golfer comes back to the hole. */
+function leavePad() { const p = S.ui.pad; if (p) { if (p.soft) p.d = ''; byHand(p); } if (padWorth(p)) S.ui.pads[p.key] = p; S.ui.pad = null; S.ui.dkClub = false; }
+/** Write down the round, the hole and what is half filled in, so that the app opens again where it was. */
+function keepPlace() {
+  if (practice) return;
+  const r = curRound(), on = !!r && !r.example && !isCardRound(r) && (r.date === today() || !Object.values(S.rounds).some(q => q.date === today() && !q.example && !isCardRound(q) && !q.over && q.holes.some(h => !h.done))); if (on) S.ui.last = { r:r.id, h:S.ui.hole };          // a look at an old round does not take the place of the one being played
+  const l = S.ui.last, q = l && S.rounds[l.r]; let t = '';
+  if (q && !q.over) {
+    const pads = {}, mine = k => k.startsWith(l.r + ':'); Object.keys(S.ui.pads).filter(mine).forEach(k => { pads[k] = S.ui.pads[k]; }); if (padWorth(S.ui.pad) && mine(S.ui.pad.key)) pads[S.ui.pad.key] = S.ui.pad;
+    t = JSON.stringify({ r:l.r, h:l.h, shut: on ? 0 : 1, pads });
+  }
+  if (t === hereWas) return; hereWas = t;
+  try { if (t) localStorage.setItem(HERE, t.slice(0, -1) + `,"at":${Date.now()}}`); else localStorage.removeItem(HERE); } catch (e) { /* the app then opens on the list, as before */ }
+}
+function cleanPad(p, key) {
+  if (!p || typeof p !== 'object') return null; const s = (v, k) => String(v == null ? '' : v).slice(0, k), g = MAPS && !p.soft && SLMap.ok(p.g) ? SLMap.r6(p.g) : null;
+  return Object.assign({ key, lie: Object.prototype.hasOwnProperty.call(E.LIES, p.lie) ? p.lie : 'fwy', d: p.soft ? '' : s(p.d, 8), d0:s(p.d0, 8), c:s(p.c, 40), cAuto:!!p.cAuto, after:!!p.after, m:s(p.m, 4).replace(/[^LRSO]/g, ''), p:Math.min(2, Math.max(0, nz(p.p) | 0)), err:'', gft: p.soft ? 0 : nz(p.gft) | 0 },
+    p.own ? { own:1 } : {}, p.lieOwn ? { lieOwn:1 } : {}, p.d0t ? { d0t:1 } : {}, g ? { g } : {}, g && p.gps ? { gps:1 } : {}, g && nz(p.gt) > 0 ? { gt:nz(p.gt) } : {});
+}
+/** When the app opens: back to the hole being played, with what was half filled in. Not when the golfer had gone back to the list, or for a round of another day. */
+function takePlace() {
+  let j = null; try { j = JSON.parse(localStorage.getItem(HERE) || 'null'); } catch (e) { return; }
+  const r = j && typeof j === 'object' && Object.prototype.hasOwnProperty.call(S.rounds, j.r) ? S.rounds[j.r] : null, h = j ? j.h | 0 : 0;
+  if (!r || r.over || r.example || isCardRound(r) || h < 0 || h >= r.holes.length) return;
+  const ps = j.pads && typeof j.pads === 'object' ? j.pads : {}; Object.keys(ps).slice(0, 40).forEach(k => { const p = k.startsWith(r.id + ':') && cleanPad(ps[k], k); if (p) S.ui.pads[k] = p; });
+  S.ui.last = { r:r.id, h };
+  if (!j.shut && (r.date === today() || Date.now() - nz(j.at) < 3 * 36e5)) { S.ui.roundId = r.id; S.ui.hole = h; }
+}
+/** The hole to open a round on: the one left last, or the next one after it that is not finished. */
+function holeToPlay(r) {
+  const n = r.holes.length, l = S.ui.last, s = l && l.r === r.id && l.h < n ? l.h : 0;
+  for (let k = 0; k < n; k++) if (!r.holes[(s + k) % n].done) return (s + k) % n;
+  return r.over || r.date !== today() ? 0 : s;
+}
+/** No club and no aim before the shot: in a round that counts while it is on, and in any older round looked at meanwhile. */
+const hush = r => liveRound(r) || (!!r && !practice && r.date !== today() && !!roundOn());
+/** The round being played, one tap away at the top of the list. */
+function resumeCard() {
+  const open = q => !!q && !q.example && !isCardRound(q) && !q.over && (q.holes || []).some(h => !h.done), l = S.ui.last, was = l && S.rounds[l.r];
+  const r = open(was) && (was.date === today() || hasPlay(was)) ? was : Object.values(S.rounds).find(q => open(q) && q.date === today() && hasPlay(q)); if (!r) return '';
+  const a = E.analyzeRound(r, base(), opts());
+  return `<section class="card resume" id="resume"><div class="rs-t"><b>${esc(roundName(r))}</b><span>${r.date === today() ? '' : dateLabel(r.date) + ' · '}Hole ${holeToPlay(r) + 1}${a.done ? ` · ${a.score}, ${toPar(a.score - a.par)} thru ${a.done}` : hasPlay(r) ? '' : ' · not started'}</span></div><button type="button" class="btn flag" data-act="openRound" data-id="${esc(r.id)}">Continue ›</button></section>`;
+}
+/* A redraw that does not come from a tap waits until the finger is off the glass: a button replaced under a finger never gets its tap. */
+/* The same goes for a number that was just typed: the tap that ends the typing is on its way when the change is told, so the screen is drawn again after that tap. */
+let finger = false, liftT = null, wait = false, due = false; const afterTap = [];
+const calm = () => new Promise(res => { if (finger) afterTap.push(res); else res(); });
+const lift = () => { finger = false; if (due) render(); afterTap.splice(0).forEach(f => f()); }, press = () => { finger = true; clearTimeout(liftT); liftT = setTimeout(lift, 5000); };          // a press whose end is never told is over after five seconds
+['pointerdown', 'mousedown'].forEach(k => document.addEventListener(k, press, true));
+['pointerup', 'pointercancel', 'mouseup'].forEach(k => document.addEventListener(k, () => { clearTimeout(liftT); liftT = setTimeout(lift, 40); }, true));          // an iPhone tells the mouse events and the click right after the finger is off
+/* Two quick taps on one spot are one tap: after the first one another button may stand under the finger, and an answer tapped twice would be taken off again. The buttons where a
+   second tap means something, such as a second penalty stroke or the next hole, still get it. */
+const ONCE = /^(finishRound|rehit|undoShot|qS|qP|qFp|qT|qC|qOk|padLie|padFt|padClub|padMiss|dk\w+)$/; let tapWas = { t:-1e9, x:0, y:0, k:'' }, swapped = -1e9;          // swapped: when the bar last changed by itself
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-act]'), q = b || !e.target.closest ? null : e.target.closest('button,a,summary,select,input,textarea'), k = b ? `${b.dataset.act}:${b.dataset.v || ''}` : q ? 'box:' + (q.id || q.textContent) : 'page', was = tapWas; if (!(e.detail > 0)) return;          // from the keyboard, or from the app itself
+  tapWas = { t:e.timeStamp, x:e.clientX, y:e.clientY, k };
+  if (e.timeStamp > was.t && (e.timeStamp - was.t < 400 || (swapped > was.t && e.timeStamp - swapped < 600)) && Math.hypot(e.clientX - was.x, e.clientY - was.y) < 24 && (k !== was.k || (b && ONCE.test(b.dataset.act)))) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+/* A newer version of the app is on the phone. It opens by itself only if nothing has been touched yet; otherwise the list of rounds offers it. */
+let touched = false; ['pointerdown', 'keydown'].forEach(k => document.addEventListener(k, () => { touched = true; }, { capture:true, once:true }));
+window.addEventListener('sl-new', () => { if (!touched && !practice && !curRound()) { location.reload(); return; } S.ui.newer = true; if (S.ui.view === 'rounds' && !curRound()) calm().then(render); });
+/* Screen on: no unlocking at every ball, and no waiting for the GPS to find the phone again. Only while a round is on screen, and only if asked for. */
+const AWAKE = 'strokeLedger.awake'; let lamp = null, lampAsked = false;
+const canAwake = () => !!(navigator.wakeLock && navigator.wakeLock.request), wantAwake = () => { try { return localStorage.getItem(AWAKE) === '1'; } catch (e) { return false; } };
+async function holdScreen() {
+  const r = curRound(), on = canAwake() && wantAwake() && !document.hidden && S.ui.view === 'rounds' && !!r && !isCardRound(r) && r.date === today() && r.holes.some(h => !h.done);
+  if (!on) { if (lamp) { const l = lamp; lamp = null; try { await l.release(); } catch (e) { /* already out */ } } return; }
+  if (lamp || lampAsked) return; lampAsked = true;
+  try { const l = await navigator.wakeLock.request('screen'); l.addEventListener('release', () => { if (lamp === l) lamp = null; }); lamp = l; } catch (e) { /* the phone says no, for example in low power mode */ }
+  lampAsked = false; if (lamp) holdScreen();          // the golfer may have left the round, or changed his mind, while the phone was answering
 }
 
 /* ---------- account sync (db capability), with this device as the working copy ---------- */
@@ -225,7 +325,7 @@ const base = () => S.settings.baseline;
 const opts = () => ({ argYards: +S.settings.argYards || 50, wedgeYards: +S.settings.wedgeYards || 150 });
 const courseById = id => S.courses.list.find(c => c.id === id);
 const club = id => S.settings.bag.find(b => b.id === id);
-const clubName = id => { const c = club(id) || CLUBS.find(x => x.id === id); return c ? c.name : (id || ''); };   // a club taken out of the bag keeps its name on old shots
+const clubName = id => { const c = club(id) || (S.settings.gone && S.settings.gone[id] && { name: String(S.settings.gone[id]) }) || CLUBS.find(x => x.id === id); return c ? c.name : (id || ''); };   // a club taken out of the bag keeps its name on old shots
 const putterId = () => { const p = S.settings.bag.find(b => /putt/i.test(b.name)); return p ? p.id : ''; };
 const allRounds = () => Object.values(S.rounds).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
 const hasPlay = r => (r.holes || []).some(h => h.done || h.card || (h.shots && h.shots.length));
@@ -278,9 +378,11 @@ function vRounds() { const r = S.ui.roundId && S.rounds[S.ui.roundId]; return r 
 function vRoundList() {
   const cs = S.courses.list, rs = allRounds().reverse(), nr = S.ui.nr;
   let h = '';
-  if (IOS && !STANDALONE && !hintSeen()) h += `<div class="note maphint"><span><b>Put this app on your Home Screen.</b> In Safari, tap the Share button, then Add to Home Screen. Do it before you set up your bag or enter rounds: the Home Screen app keeps its own data.</span><button type="button" class="btn ghost sm" data-act="hintOff">Got it</button></div>`;
+  if (IOS && !STANDALONE && !hintSeen()) h += `<div class="note maphint"><span><b>Put this app on your Home Screen.</b> In Safari, tap the Share button, then Add to Home Screen. Do it before you set up your bag or enter rounds: the Home Screen app keeps its own data. Then open it once from the icon while you have a signal, so it is stored for the course.</span><button type="button" class="btn ghost sm" data-act="hintOff">Got it</button></div>`;
   else h += bagNudge();
-  h += backupNag();
+  if (S.ui.newer) h += `<div class="note maphint okn" id="newer"><span><b>A new version of the app is ready.</b> Your rounds stay as they are.</span><button type="button" class="btn sm" data-act="newer">Open it</button></div>`;
+  if (S.ui.storing) h += `<p class="note" id="storing" role="status">${S.ui.storing === 2 ? '<b>The app is not stored on this phone yet,</b> so it does not open without a signal. Open it again where the signal is good.' : '<b>Storing the app on this phone.</b> Keep it open for a moment while you have a signal. After that it opens without one.'}</p>`;
+  h += resumeCard() + backupNag();
   if (!cs.length) {
     h += `<section class="card"><h2 class="h2">New round</h2><p class="empty">${S.sync.state === 'loading' || S.sync.state === 'starting' ? 'Loading your courses.' : 'Add a course first. Each course needs a par and a yardage for every hole.'}</p><div class="btnrow"><button class="btn" data-act="go" data-view="courses">Go to Courses</button></div></section>`;
   } else {
@@ -311,12 +413,12 @@ function vRoundList() {
   }).join('') + `</div><p class="sub">The chip on each round is total strokes gained against the ${esc(E.BASES[base()])} benchmark.</p>`;
   return h;
 }
-const startPos = h => (h.next && h.next.d > 0) ? h.next : { lie:'tee', d:+h.yards || 0 };
+const startPos = h => (h.shots.length && h.next && h.next.d > 0) ? h.next : { lie:'tee', d:+h.ty || +h.yards || 0 };
 const posText = (lie, d) => `${E.LIES[lie]} ${dist(d)} ${lie === 'grn' ? 'ft' : 'yd'}`;
 const FROM = { tee:'the tee', fwy:'the fairway', rgh:'the rough', snd:'the sand', rec:'a recovery spot', grn:'the green' };
 function normRound(r) {
   const lie = l => Object.prototype.hasOwnProperty.call(E.LIES, l) ? l : 'fwy';
-  r.date = /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : ''; r.holes = objs(r.holes); r.segs = objs(r.segs);
+  r.date = /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : ''; r.holes = objs(r.holes); r.segs = objs(r.segs); if (!/^\d{4}-\d{2}-\d{2}$/.test(r.was)) delete r.was;
   r.holes.forEach(h => {
     h.n = nz(h.n, 1); h.par = nz(h.par, 4) || 4; h.yards = nz(h.yards); h.shots = objs(h.shots);
     h.shots.forEach(s => { s.lie = lie(s.lie); s.d = s.u ? null : nz(s.d); if (s.p) s.p = nz(s.p); if (s.m) s.m = String(s.m); });
@@ -346,7 +448,7 @@ function suggestClub(r, h, st, d0, played) {
   const full = S.settings.bag.filter(k => +k.carry > 0 && k.id !== put); if (!full.length) return '';
   const x = holeDef(h), plan = (x && x.plan) || {}, first = st.lie === 'tee';
   if (first && plan.club && full.some(k => k.id === plan.club)) return plan.club;
-  if (!played && liveRound(r)) return '';
+  if (!played && hush(r)) return '';
   if (first && h.par >= 4) return full.slice().sort((p, q) => reachOf(q) - reachOf(p))[0].id;
   const d = first && pf(d0) > 0 ? pf(d0) : +st.d; if (!(d > 0)) return '';
   const arg = opts().argYards;
@@ -358,32 +460,57 @@ function suggestClub(r, h, st, d0, played) {
   }
   return nearestClub(first ? full : offDeck(full), d).id;
 }
+/** Where the next shot most likely finishes, before anything is known of it. From further out most shots do not finish on the green, and yards typed as feet would go unseen. */
+const firstLie = (h, st) => st.lie === 'grn' ? 'grn' : (st.lie === 'tee' && h.par >= 4) ? 'fwy' : st.d <= 200 ? 'grn' : 'fwy';
 function padFor(r, hi) {
   const h = r.holes[hi], n = h.shots.length, key = `${r.id}:${hi}:${n}`;
   if (S.ui.pad && S.ui.pad.key === key) return S.ui.pad;
   const st = startPos(h);
-  const lie = st.lie === 'grn' ? 'grn' : (st.lie === 'tee' && h.par >= 4) ? 'fwy' : st.d <= 260 ? 'grn' : 'fwy';
+  if (S.ui.pads[key]) { const kept = S.ui.pads[key]; delete S.ui.pads[key]; if (!n && !kept.d0t) kept.d0 = String(st.d || ''); return (S.ui.pad = kept); }          // left half filled in: as it was, with the yards the hole has now
+  const lie = firstLie(h, st);
   const c = suggestClub(r, h, st, st.d);
   return (S.ui.pad = { key, lie, d:'', d0:String(st.d || ''), c, cAuto: !!c, m:'', p:0, err:'' });
+}
+/** A shot taken back goes into its pad again with everything that was entered: the club, where it finished, the distance, the pin, the miss and the penalty. was: where it finished. */
+function giveBack(s, was) {
+  const r = curRound(), h = curHole(); delete S.ui.pads[`${r.id}:${S.ui.hole}:${h.shots.length}`]; S.ui.pad = null;
+  const p = padFor(r, S.ui.hole), again = was && s.p && was.lie === s.lie && +was.d === +s.d;          // a ball hit again after out of bounds finished nowhere
+  if (s.c) { p.c = s.c; p.cAuto = false; p.own = 1; } if (s.m) p.m = s.m; if (s.p && !again) p.p = Math.min(2, s.p);
+  if (!h.shots.length && +s.d > 0) { p.d0 = String(s.d); if (+s.d !== startPos(h).d) p.d0t = 1; }
+  if (was && !again && was.d > 0) { p.lie = was.lie; if (!SLMapOk(was.g)) p.lieOwn = 1; p.d = String(was.d); if (SLMapOk(was.g)) { p.g = was.g; p.gps = 1; } }
+}
+const SLMapOk = g => typeof SLMap !== 'undefined' && SLMap.ok(g);
+/** The next hole with no score, going on past the last one: a round can start on the 10th. -1 when every hole has one. */
+const nextOpen = (r, i) => { const n = r.holes.length; for (let k = 1; k < n; k++) if (!r.holes[(i + k) % n].done) return (i + k) % n; return -1; };
+const openHoles = r => r.holes.map((h, i) => h.done ? 0 : i + 1).filter(Boolean);
+const openText = r => { const o = openHoles(r); return o.length === 1 ? `Hole ${o[0]} has no score.` : o.length <= 4 ? `Holes ${o.slice(0, -1).join(', ')} and ${o[o.length - 1]} have no score.` : `${o.length} holes have no score.`; };
+/** Where Next hole leads: to the next hole without a score. In a round that is over, or of another day, simply to the next one. */
+const goOn = (r, i) => { const nx = nextOpen(r, i); return nx >= 0 || (!r.over && !r.example && r.date === today()) ? nx : i < r.holes.length - 1 ? i + 1 : -1; };
+/** The buttons under a finished hole: on to the next one without a score, or the end of the round. */
+function onward(r, hi) {
+  const nx = goOn(r, hi); if (S.ui.confirm === 'finish') return `<span>${openText(r)} Finish the round?</span><button class="btn sm ghost" type="button" data-act="finishRound">Finish anyway</button><button class="btn sm" type="button" data-act="cancel">Keep playing</button>`;
+  return `${nx < 0 || hi === r.holes.length - 1 ? `<button class="btn ${nx < 0 ? 'flag' : 'ghost'}" type="button" data-act="finishRound">${r.over ? 'Close the round' : 'Finish round'}</button>` : ''}${nx < 0 ? '' : `<button class="btn flag" type="button" data-act="hole" data-i="${nx}">${nx === hi + 1 ? 'Next hole' : `Hole ${nx + 1}`} ›</button>`}`;
 }
 /** The shot has been played (its ball is marked, or where it finished is tapped): in a round that counts the club is now a note about the past, so the app may guess it. */
 function guessClub(r, h, p) { if (!p.c && !p.own && liveRound(r)) { p.c = suggestClub(r, h, startPos(h), p.d0, true); p.cAuto = p.after = !!p.c; } }
 /** A par 3 whose yardage changed (tee or flag moved): pick the club again, unless the golfer already chose one. */
 function resuggest(h, p) { if (p && p.cAuto && !p.after && !h.shots.length) { p.c = suggestClub(curRound(), h, startPos(h), p.d0); p.cAuto = !!p.c; } }
 /** Where the aim was, if the aim tool is on for this shot: kept with the shot so the GPS can later measure how far off line it finished. */
-function aimNow(h) { const r = curRound(); if (liveRound(r)) return null; const geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
+function aimNow(h) { const r = curRound(); if (hush(r)) return null; const geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
 function mkShot(h, p) {
+  S.ui.confirm = null;          // a shot is entered: the round goes on
   const st = startPos(h), d0 = h.shots.length ? st.d : (pf(p.d0) > 0 ? pf(p.d0) : st.d);
   const s = { lie:st.lie, d:d0, c:p.c || '' };
   const g0 = h.shots.length ? st.g : h.tg; if (g0) s.g = g0;
   if (p.m) s.m = p.m;
   if (p.p) s.p = p.p;
-  if (st.lie !== 'grn') { const a = aimNow(h); if (a) s.a = a; }
+  if (st.lie !== 'grn') { const a = aimNow(h), x = !a && st.lie === 'tee' && h.par >= 4 && holeDef(h); if (a) s.a = a; else if (x && x.plan && SLMap.ok(x.plan.ag)) s.a = SLMap.r6(x.plan.ag); }
   return s;
 }
 /** A hole with no yardage on the card: the tee shot cannot be scored until the golfer says how long it plays. The number typed is
     kept for this hole, and fills the blank on the course's scorecard so it is there next time. True when it is still missing. */
 function needsYards(h, p) {
+  if (p.slip) { delete p.slip; render(); return true; }          // the tap that ended the typing was Save: the question comes first
   if (h.shots.length || +h.yards > 0) return false;
   const y = Math.round(pf(p.d0));
   if (!(y > 0)) { p.err = 'Enter how many yards the hole plays, in the Hole plays box above. The tee shot cannot be scored without it.'; render(); return true; }
@@ -408,14 +535,14 @@ function vRound(r) {
   const anySg = a.holes.some(x => x.shots.some(s => s.sg != null) || (x.card && x.sgTot != null)), quick = quickOn(r, h), cards = a.holes.some(x => x.card && x.done);
   let out = `<div class="rhead"><button class="btn ghost sm" data-act="closeRound">‹ Rounds</button>
     <div class="rtitle"><b>${esc(roundName(r))}</b><span>${dateLabel(r.date)}${r.example ? ' · <em class="tag">Example</em>' : ''}</span></div>
-    <div class="rsum"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)} thru ${a.done}` : 'no holes yet'}</span>${sgChip(anySg ? a.live.tot : null)}</div></div>`;
-  out += `<div class="strip" style="grid-template-columns:repeat(${Math.min(9, r.holes.length)},1fr)">` + r.holes.map((x, i) => {
+    <div class="rsum${a.done ? '' : ' none'}"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)} thru ${a.done}` : 'no holes yet'}</span>${sgChip(anySg ? a.live.tot : null)}</div></div>`;
+  out += `<div class="strip${r.holes.length > 9 ? ' two' : ''}" style="grid-template-columns:repeat(${Math.min(9, r.holes.length)},1fr)">` + r.holes.map((x, i) => {
     const xa = a.holes[i]; let cls = 'hb';
     if (i === hi) cls += ' cur';
     if (xa.done) { const dl = xa.score - x.par; cls += dl <= -2 ? ' s-2' : dl === -1 ? ' s-1' : dl === 0 ? '' : dl === 1 ? ' s1' : ' s2'; } else if (x.shots.length || x.card) cls += ' part';
     return `<button class="${cls}" data-act="hole" data-i="${i}" aria-label="Hole ${i + 1}${xa.done ? ', score ' + xa.score : ''}"><i>${i + 1}</i><b class="num">${xa.done ? xa.score : x.shots.length || x.card ? '·' : ''}</b></button>`;
-  }).join('') + `</div>` + quickNote(r, hi);
-  out += `<section class="card"><div class="holehead"><h2>Hole ${hi + 1}</h2><span class="meta">Par ${h.par} · ${h.yards} yds</span>
+  }).join('') + `</div>` + quickNote(r, hi) + (r.was && !hasPlay(r) ? `<div class="note maphint" id="redated"><span>Started on ${dateLabel(r.was)} with nothing logged, so it now has today's date.</span><button type="button" class="btn sm" data-act="dateBack">It was played on ${dateLabel(r.was)}</button></div>` : '');
+  out += `<section class="card"><div class="holehead"><h2>Hole ${hi + 1}</h2><span class="meta">Par ${h.par} · ${h.ty ? `${h.ty} yds today` : `${h.yards} yds`}</span>
     <span class="nav"><button class="btn ghost sm" data-act="hole" data-i="${hi - 1}" ${hi ? '' : 'disabled'} aria-label="Previous hole">‹</button><button class="btn ghost sm" data-act="hole" data-i="${hi + 1}" ${hi < r.holes.length - 1 ? '' : 'disabled'} aria-label="Next hole">›</button></span></div>`;
   if (plan && (plan.club || plan.aim || plan.avoid)) out += `<p class="plan"><b>Plan:</b> ${[plan.club && esc(clubName(plan.club)), plan.aim && esc(plan.aim), plan.avoid && 'avoid ' + esc(plan.avoid)].filter(Boolean).join(' · ')}</p>`;
   out += mapPanel(r, hi);
@@ -427,8 +554,8 @@ function vRound(r) {
       <span class="sl"><b>${s.c ? esc(clubName(s.c)) : 'Shot ' + (i + 1)}</b><span>${spotText(s)} → ${nx ? spotText(nx) : holed ? 'holed' : '…'}</span>${bits ? `<small>${bits}</small>` : ''}</span>${s.u ? '<span class="sgc pend">–</span>' : sgChip(x.sg)}</button>`;
     if (ed) row += `<div class="shot-ed"><div class="chips"><span class="lbl">Club</span>${clubChips('edClub', s.c, `data-i="${i}"`)}</div>
       ${i === 0 ? `<label class="f inline">Hit from<input id="ed-d0" type="text" inputmode="decimal" autocomplete="off" data-ch="edD0" value="${esc(s.d)}"><span>yards</span></label>` : ''}
-      ${nx && !s.u ? `${nx.u ? '' : `<div class="chips"><span class="lbl">Finished</span>${lieChips('edLie', nx.lie, `data-i="${i}"`)}</div>`}
-      <label class="f inline">Left to the hole<input id="ed-d" type="text" inputmode="decimal" autocomplete="off" data-ch="edD" data-i="${i}" value="${esc(nx.u ? '' : nx.d)}"${nx.u ? ' placeholder="not logged"' : ''}><span>${nx.lie === 'grn' ? 'feet' : 'yards'}</span></label>` : ''}
+      ${nx && !s.u ? `${nx.u ? '' : `<div class="chips"><span class="lbl">Finished</span>${lieChips('edLie', nx.lie, `data-i="${i}"`, ['fwy','rgh','snd','rec','grn'].concat(nx.lie === 'tee' ? ['tee'] : []))}</div>`}
+      <label class="f inline">Left to the hole<input id="ed-d" type="text" inputmode="decimal" autocomplete="off" data-ch="edD" data-i="${i}" value="${esc(nx.u ? '' : nx.d)}"${nx.u ? ' placeholder="not logged"' : ''}><span>${nx.lie === 'grn' ? 'feet' : 'yards'}</span></label>${S.ui.edNote && S.ui.edNote.h === h && S.ui.edNote.i === i ? `<p class="sub" role="status">${esc(S.ui.edNote.t)}</p>` : ''}` : ''}
       ${s.u ? '' : `<div class="chips"><span class="lbl">Missed</span>${missChips('edMiss', s.m, `data-i="${i}"`)}</div>
       <div class="chips"><span class="lbl">Penalty strokes</span>${seg('edPen', String(s.p || 0), [['0','None'],['1','+1'],['2','+2']], `data-i="${i}"`)}</div>`}
       <div class="btnrow"><button class="btn ghost sm danger" data-act="delShot" data-i="${i}">${s.u ? 'Delete this putt' : 'Delete shot'}</button><span class="grow"></span><button class="btn sm" data-act="editShot" data-i="${i}">Done</button></div></div>`;
@@ -438,39 +565,72 @@ function vRound(r) {
   if (!mapped || ha.done) out += list;
   if (ha.done && !ha.card) {
     out += `<div class="holed"><div class="res"><span class="big num">${ha.score}</span><span>${scoreName(ha.score - h.par)}</span>${sgChip(ha.sg.tot)}</div>
-      <div class="btnrow"><button class="btn ghost sm" data-act="reopen">Reopen hole</button>${hi < r.holes.length - 1 ? `<button class="btn flag" data-act="hole" data-i="${hi + 1}">Next hole ›</button>` : `<button class="btn flag" data-act="finishRound">Finish round</button>`}</div></div>${okRow(h)}`;
+      <div class="btnrow"><button class="btn ghost sm" data-act="reopen">Reopen hole</button>${onward(r, hi)}</div></div>${okRow(h)}`;
   }
   out += `</section>`;
   if (quick) out += quickCard(r, hi, ha);
   else if (!ha.done) {
-    const p = padFor(r, hi), st = startPos(h), live = liveRound(r);
-    out += `<form class="card pad" data-sub="addShot"><div class="padhead"><span class="lbl">Shot ${n + 1}</span><b>${n ? `From ${FROM[st.lie]}, ${dist(st.d)} ${st.lie === 'grn' ? 'feet' : 'yards'} out` : 'From the tee'}</b></div>${markRow(h, p, n)}
-      ${n ? '' : `<label class="f inline">Hole plays<input id="pad-d0" type="text" inputmode="numeric" autocomplete="off" data-in="padD0" data-ch="padD0" value="${esc(p.d0)}"><span>yards today</span></label>`}
-      <div class="chips"><span class="lbl">Club</span>${p.cAuto && p.c && st.lie !== 'grn' ? `<em class="tag alt" id="clubSugg">${!live ? 'Suggested' : p.after ? 'Guess' : 'Your plan'}</em>` : ''}${clubChips('padClub', p.c)}</div>
-      <div class="chips"><span class="lbl">Where did it finish?</span>${lieChips('padLie', p.lie, '', ['fwy','rgh','snd','rec','grn'])}</div>
-      <label class="dist"><input id="pad-d" type="text" inputmode="decimal" autocomplete="off" data-in="padD" value="${esc(p.d)}" placeholder="0" aria-label="Distance left to the hole"><span>${p.lie === 'grn' ? 'feet' : 'yards'} left to the hole</span></label>
+    const p = padFor(r, hi), st = startPos(h), live = liveRound(r), onGreen = st.lie === 'grn', put = putterId();
+    const b = (act, v, label, on) => `<button type="button" class="qb" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${label}</button>`, row = (t, inner, k) => `<div class="qrow"><span class="lbl">${t}</span><div class="qg" style="--n:${k}">${inner}</div></div>`;
+    const few = onGreen && put && !S.ui.qAll && (!p.c || p.c === put), clubs = few ? S.settings.bag.filter(k => k.id === put) : S.settings.bag;          // on the green it is the putter; the rest of the bag is one tap away
+    const tip = onGreen ? '' : !(p.cAuto && p.c) ? 'Pick the club you hit.' : !live ? 'The club is picked for you from the hole plan or the distance: tap another if you hit something else.' : p.after ? 'The club is a guess from the distance you had: tap the one you hit.' : 'The club is from your plan for this hole: tap another if you hit something else.';
+    out += `<form class="card pad" data-sub="addShot"><div class="padhead"><span class="lbl">Shot ${n + 1}</span><b>${n ? `From ${FROM[st.lie]}, ${dist(st.d)} ${onGreen ? 'feet' : 'yards'} out` : 'From the tee'}</b></div>${markRow(h, p, n)}
+      ${n ? '' : `<label class="f inline">Hole plays<input id="pad-d0" type="text" inputmode="numeric" autocomplete="off" data-in="padD0" data-ch="padD0" value="${esc(p.d0)}"><span>yards today</span></label>${geoOf(holeDef(h)) ? '<p class="sub">Tees moved today? Tap the T on the photo, then drag it.</p>' : ''}`}
+      ${row('Where did it finish?', ['fwy','rgh','snd','rec','grn'].map(l => b('padLie', l, `<span class="liedot z-${l}"></span>${E.LIES[l]}`, l === p.lie)).join(''), 5)}
+      <label class="dist"><input id="pad-d" type="text" inputmode="decimal" autocomplete="off" data-in="padD" data-ch="padD" value="${esc(p.d)}" placeholder="0" aria-label="Distance left to the hole"><span>${p.lie === 'grn' ? 'feet' : 'yards'} left to the hole</span></label>
+      ${p.lie === 'grn' ? row('Or tap the nearest length', FEET.map(f => b('padFt', f, f === 60 ? '60+' : f, pf(p.d) === f)).join(''), 7) : ''}
       ${p.err ? `<p class="err" role="alert">${esc(p.err)}</p>` : ''}
-      <div class="pad-last"><span class="lbl">Missed</span>${missChips('padMiss', p.m)}<span class="lbl">Penalty</span>${seg('padPen', String(p.p || 0), [['0','None'],['1','+1'],['2','+2']])}</div>
-      <div class="btnrow"><button class="btn" type="submit">Save shot</button><button class="btn flag" type="button" data-act="holed">Holed it</button>${st.lie === 'grn' ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}<span class="grow"></span><button class="btn ghost sm" type="button" data-act="rehit">OB or lost: re-hit</button>${n ? `<button class="btn ghost sm" type="button" data-act="undoShot">Undo last shot</button>` : ''}</div>
-      ${n ? '' : `<div class="btnrow"><button class="btn ghost sm" type="button" data-act="logMode" data-v="hole">One entry for the whole hole instead</button></div>`}
-      ${st.lie === 'grn' ? `<p class="sub">2 putts and 3 putts finish the hole from here. Type the next putt's length first if you know it. Left blank, the app scores your putting from this putt's length and the number of putts.</p>` : ''}
-      <p class="sub">${st.lie === 'grn' ? '' : !(p.cAuto && p.c) ? 'Pick the club you hit. ' : !live ? 'The club is picked for you from the hole plan or the distance: tap another if you hit something else. ' : p.after ? 'The club is a guess from the distance you had: tap the one you hit. ' : 'The club is from your plan for this hole: tap another if you hit something else. '}Say where the ball finished and how far it has left. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p></form>`;
+      ${p.askH ? `<div class="note" id="askHoled" role="alert"><p><b>Which one went in?</b> ${pf(p.d) > 0 ? `You entered ${esc(p.d)} ${p.lie === 'grn' ? 'feet' : 'yards'} left.` : 'The ball is marked on the photo.'}</p><div class="btnrow"><button type="button" class="btn sm" data-act="holed" data-sure="1">This shot, from ${n ? `${dist(st.d)} ${onGreen ? 'feet' : 'yards'}` : 'the tee'}</button>${p.lie === 'grn' && pf(p.d) > 0 ? `<button type="button" class="btn sm flag" data-act="holedNext">The next one, from ${esc(p.d)} feet</button>` : ''}<button type="button" class="btn ghost sm" data-act="holedNo">Neither</button></div></div>` : ''}
+      ${row(`Club${p.cAuto && p.c && !onGreen ? ` <em class="tag alt" id="clubSugg">${!live ? 'Suggested' : p.after ? 'Guess' : 'Your plan'}</em>` : ''}`, clubs.map(k => b('padClub', k.id, esc(k.name), k.id === p.c)).join('') + (few ? '<button type="button" class="qb" data-act="qAll">Other</button>' : ''), 5)}
+      ${tip ? `<p class="sub">${tip}</p>` : ''}
+      <div class="btnrow savebar"><button class="btn" type="submit">Save shot</button><button class="btn flag" type="button" data-act="holed">Holed it</button>${onGreen ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}</div>
+      <div class="pad-last">${row('Missed, if you want to note it', MISS.map(([v, l]) => b('padMiss', v, l, (p.m || '').includes(v))).join(''), 4)}${row('Penalty strokes', [['0', 'None'], ['1', '+1'], ['2', '+2']].map(([v, l]) => b('padPen', v, l, String(p.p || 0) === v)).join(''), 3)}</div>
+      <div class="btnrow"><button class="btn ghost sm" type="button" data-act="rehit">OB or lost: re-hit</button>${n ? `<button class="btn ghost sm" type="button" data-act="undoShot">Undo last shot</button>` : ''}</div>
+      <details class="help"><summary>How this works</summary><p class="sub">Say where the ball finished and how far it has left, then Save shot. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p>
+        ${onGreen ? `<p class="sub">2 putts and 3 putts finish the hole from here. Give the next putt's length first if you know it. Left blank, the app scores your putting from this putt's length and the number of putts.</p>` : ''}${n || !geoOf(holeDef(h)) ? '' : `<p class="sub">Standing on the tee box, Mark the tee here does the same as dragging the T. Both last for this round only.</p>`}</details></form>`;
   }
   if (mapped && !ha.done && n) out += `<section class="card"><h3 class="h3">Shots on this hole</h3>${list}</section>`;
   if (anySg) {
     const t5 = T5(o), only = a.all.n - a.two.n;
-    out += `<section class="card"><h3 class="h3">This round vs ${esc(E.BASES[base()])}</h3>${cards ? sgBars({ green:a.two.green, putt:a.two.putt, tot:a.all.sg }, 1, 'strokes', CATS2) + (only ? `<p class="sub">${only} hole${only > 1 ? 's' : ''} without the first putt's length count${only > 1 ? '' : 's'} in the total only.</p>` : '') : sgBars(a.live, 1, 'strokes')}
-      <div class="kv"><div><b>${a.done ? a.gir : '–'}<small> / ${a.done}</small></b><span>Greens in regulation</span></div><div><b>${a.firN ? a.fir : '–'}<small> / ${a.firN}</small></b><span>Fairways</span></div>
+    out += `<section class="card"><h3 class="h3">This round vs ${esc(E.BASES[base()])}</h3>${cards ? sgBars({ green:a.two.green, putt:a.two.putt, tot:a.all.sg }, 1, 'strokes', CATS2) + (Math.abs(a.live.tot - a.all.sg) > 0.005 ? '<p class="sub">Finished holes only. The number at the top also counts the hole in play.</p>' : '') + (only ? `<p class="sub">${only} hole${only > 1 ? 's' : ''} without the first putt's length count${only > 1 ? '' : 's'} in the total only.</p>` : '') : sgBars(a.live, 1, 'strokes')}
+      <div class="kv"><div><b>${a.girN ? a.gir : '–'}<small> / ${a.girN}</small></b><span>Greens in regulation</span></div><div><b>${a.firN ? a.fir : '–'}<small> / ${a.firN}</small></b><span>Fairways</span></div>
       <div><b>${a.putts}</b><span>Putts</span></div><div><b>${a.udN ? a.ud : '–'}<small> / ${a.udN}</small></b><span>Up-and-downs</span></div><div><b>${a.pens}</b><span>Penalty strokes</span></div></div>
       <div class="t5"><span class="lbl">Tiger 5 mistakes: ${a.t5.reduce((x, y) => x + y, 0)}</span>${t5.map((l, i) => `<div><span>${l}</span><b class="num">${a.t5[i]}</b></div>`).join('')}</div></section>`;
   }
   const top5 = bestOf(shotsOf(r, a), 5);
   if (top5.length) out += `<section class="card"><h3 class="h3">${top5.length === 5 ? 'Best 5 shots of the round' : 'Best shots of the round so far'}</h3>${shotRows(top5, false)}<p class="sub">Ranked by strokes gained against the ${esc(E.BASES[base()])} benchmark. Tap a shot to go to its hole.</p></section>`;
-  { const row = postRow(r); if (row) out += `<section class="card">${row}</section>`; }
-  if (mapped) out += `<section class="card"><div class="btnrow"><span class="lbl">GPS updates</span>${seg('gpsMode', SLMap.gps.mode, [['live','Live'],['tap','Battery saver']])}</div><p class="sub">${SLMap.gps.mode === 'tap' ? 'Battery saver: the GPS wakes only when you tap Mark ball here, Me or the GPS button on the photo.' : 'Live: the GPS follows you while the photo is on screen. Battery saver uses less power.'}</p></section>`;
-  out += `<section class="card"><label class="f">Round notes<textarea id="r-notes" data-ch="roundNotes">${esc(r.notes || '')}</textarea></label>
+  { const row = postRow(r), logs = !r.example && !r.over && r.holes.some(q => !q.done), quit = logs && !practice && hasPlay(r) && !ha.done;
+    if (r.over && !r.example && !practice && r.date === today() && openHoles(r).length) out += `<section class="card"><p class="sub">This round is marked as finished${r.post === false ? '' : ', so club and aim advice is on'}. ${openText(r)}</p><div class="btnrow"><button class="btn sm ghost" type="button" data-act="playOn">I am still playing it</button></div></section>`;
+    if (row || logs) out += `<section class="card">${row}${logs ? `<div class="btnrow"><span class="lbl">Log</span>${seg('logMode', r.log === 'hole' ? 'hole' : 'shot', LOG_SEG)}</div><p class="sub">It counts for the holes you have not started. What you have entered stays.</p>` : ''}${quit ? `<div class="btnrow">${S.ui.confirm === 'finish' ? onward(r, hi) : '<button class="btn sm ghost" type="button" data-act="finishRound">Stop here and finish the round</button>'}</div>` : ''}</section>`; }
+  if (mapped) out += `<section class="card"><div class="btnrow"><span class="lbl">GPS updates</span>${seg('gpsMode', SLMap.gps.mode, [['live','Live'],['tap','Battery saver']])}</div><p class="sub">${SLMap.gps.mode === 'tap' ? 'Battery saver: the GPS wakes only when you tap Mark ball here, Me or the GPS button on the photo.' : 'Live: the GPS follows you while the photo is on screen. Battery saver uses less power.'}</p>
+    ${canAwake() && r.date === today() && r.holes.some(q => !q.done) ? `<div class="btnrow"><span class="lbl">Screen</span>${seg('awake', wantAwake() ? '1' : '0', [['0','Locks as usual'],['1','Stays on']])}</div><p class="sub">Stays on: no unlocking at each ball, and the GPS does not have to find you again. It uses more battery.</p>` : ''}</section>`;
+  out += `<section class="card"><label class="f">Round notes<textarea id="r-notes" data-in="roundNotes" data-ch="roundNotes">${esc(r.notes || '')}</textarea></label>
     <div class="btnrow">${S.ui.confirm === 'delRound' ? `<span>Delete this round for good?</span><button class="btn sm danger ghost" data-act="delRound">Delete</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn sm ghost danger" data-act="ask" data-v="delRound">Delete round</button>`}</div></section>`;
-  return out;
+  return out + dock(r, hi, ha, quick, mapped);
+}
+
+/* ---------- the thumb bar: on a phone, what this shot needs is always at the bottom of the screen, so nothing has to be scrolled to ---------- */
+/* It does the same things as the buttons on the page. Its own names (dk…) keep the two apart. */
+const LIE_S = { fwy:'Fairway', rgh:'Rough', snd:'Sand', rec:'Trees', grn:'Green' };
+function dock(r, hi, ha, quick, mapped) {
+  const h = r.holes[hi], n = h.shots.length, last = hi === r.holes.length - 1, nx = goOn(r, hi);
+  const ready = ha.done && !(ha.card && (!quickFull(h) || quickWrong(h)));          // one entry: while a question is open, or the numbers cannot be right, the bar does not stand over the card
+  const bar = (msg, inner, side = '') => `<div class="dock${ready ? ' done' : ''}" id="dock" role="group" aria-label="Buttons for this shot"><div class="dk-t"><p class="dk-m" id="dockMsg">${msg}</p>${side}</div>${inner}</div>`;
+  const big = (act, label, v = '', cls = 'flag') => `<button type="button" class="btn ${cls}" data-act="${act}" data-v="${v}">${label}</button>`, line = inner => `<div class="dk-r">${inner}</div>`;
+  const b = (act, v, label, on) => `<button type="button" class="qb" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${label}</button>`, grid = (k, inner) => `<div class="qg" style="--n:${k}">${inner}</div>`;
+  if (S.ui.confirm === 'finish') return bar(`${openText(r)} Finish the round?`, line(big('dkFinish', 'Finish anyway', '', 'ghost') + big('dkKeep', 'Keep playing')));
+  if (ha.done && ha.card && quickWrong(h)) return bar(quickWrong(h), line(big('qGo', `Check hole ${hi + 1}`)));
+  if (ha.done) { const sg = ha.card ? ha.sgTot : ha.sg.tot; return bar(`Hole ${hi + 1}: <b>${ha.score}</b>, ${scoreName(ha.score - h.par).toLowerCase()}${sg == null ? '' : `, ${fmt(sg)} strokes gained`}`, line((nx >= 0 && last ? big('dkFinish', 'Finish round', '', 'ghost') : '') + big('dkNext', nx < 0 ? (r.over ? 'Close the round' : 'Finish round') : `Hole ${nx + 1} ›`))); }
+  if (quick) return bar(h.card ? 'This hole is not finished yet.' : 'When the hole is over:', line(big('qGo', `Log hole ${hi + 1}`)));
+  const p = padFor(r, hi), st = startPos(h), d = pf(p.d), green = p.lie === 'grn', ago = p.g && p.gt ? Math.floor((Date.now() - p.gt) / 60000) : 0, noted = (p.p ? `, <b>+${p.p} penalty</b>` : '') + (ago >= 3 ? `, marked ${ago < 120 ? ago + ' minutes' : 'hours'} ago` : '');
+  if (!p.g && !p.d) {
+    if (st.lie === 'grn') return bar(p.err ? esc(p.err) : `Putting from ${dist(st.d)} feet`, line(big('dkHoled', 'Holed it') + big('dkPutts', '2 putts', 2, 'ghost') + big('dkPutts', '3 putts', 3, 'ghost')));
+    const a = mapped ? aimState(r, hi, geoOf(holeDef(h))) : null, risk = a && a.at ? riskText(a.at.p) : '';          // a round that does not count, with Aim on: what the aim gives, in view while the cross is dragged
+    return bar(p.err ? esc(p.err) : (a ? `<b>${esc(a.club.name)}</b> aimed ${yds(a.d)} yards out, leaves <b>${yds(a.left)}</b>${risk ? `. ${risk.charAt(0).toUpperCase() + risk.slice(1)}` : ''}` : `Shot ${n + 1}, ${n ? `from ${FROM[st.lie]}, ${dist(st.d)} yards out` : 'from the tee'}`) + noted, line((mapped ? big('dkMark', 'Mark ball here') : big('dkPad', 'Enter this shot')) + (n && st.d <= 60 ? big('dkHoled', 'Holed it', '', 'ghost') : '')));
+  }
+  const msg = p.err ? esc(p.err) : (green ? (d > 0 ? `On the green, <b>${dist(d)} feet</b> left` : `${p.gft ? `About ${p.gft} feet by GPS` : 'On the green'}. How long is the putt, in feet?`) : d > 0 ? `<b>${dist(d)} yards</b> left` : 'Type the yards left in the box above.') + noted;
+  return bar(msg, grid(5, Object.keys(LIE_S).map(l => b('dkLie', l, LIE_S[l], l === p.lie)).join('')) + (green ? grid(7, FEET.map(f => b('dkFt', f, f === 60 ? '60+' : f, d === f)).join('')) : '') + (S.ui.dkClub ? grid(5, S.settings.bag.map(k => b('dkClub', k.id, esc(k.name), k.id === p.c)).join('')) : '')
+    + line((p.err && green && !(d > 0) ? big('dkHoled', 'Holed it', '', 'ghost') : `<button type="button" class="btn ghost" data-act="dkClubs" aria-expanded="${!!S.ui.dkClub}">${p.c ? esc(clubName(p.c)) : 'Which club?'} ${S.ui.dkClub ? '▾' : '▴'}</button>`) + big('dkSave', `Save shot ${n + 1}`)), `<button type="button" class="dk-x" data-act="dkClear">${p.g ? 'Remove pin' : 'Clear'}</button>`);
 }
 
 /* ---------- one entry per hole: the whole hole in a few taps once it is over ---------- */
@@ -504,7 +664,7 @@ function teeGuess(r, h) {
     const c = z.card ? (z.card.cg ? '' : z.card.c) : z.shots && z.shots[0] && z.shots[0].c;
     if (c && bag.some(k => k.id === c)) n[c] = (n[c] || 0) + 1;
   }); });
-  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || (h.par >= 4 ? bag[0] : nearestClub(bag, +h.yards || 150)).id;
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || (h.par >= 4 ? bag[0] : nearestClub(bag, +h.ty || +h.yards || 150)).id;
 }
 /** One tap on the entry card. Answering the last blank question moves the round on to the next hole; correcting an answer never does. */
 function quickEdit(f) {
@@ -514,22 +674,22 @@ function quickEdit(f) {
   if (!c.s && c.p == null && !c.t && !c.pen && !c.fp && !c.c && h.ok == null) delete h.card;
   h.done = !!(h.card && h.card.s > 0);
   const top = () => { const q = $('#quick'); return q ? q.getBoundingClientRect().top : null; }, y0 = top();
-  S.ui.adv = null; S.ui.confirm = null; touchRound(r.id);
-  if (!was && quickFull(h) && !quickWrong(h) && hi < r.holes.length - 1) { S.ui.hole = hi + 1; S.ui.adv = { id:r.id, i:hi }; S.ui.pad = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); }
+  S.ui.confirm = null; touchRound(r.id);
+  if (!was && quickFull(h) && !quickWrong(h) && nextOpen(r, hi) >= 0) { S.ui.hole = nextOpen(r, hi); S.ui.adv = { id:r.id, i:hi }; S.ui.pad = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); }
   else { render(); const y1 = top(); if (y0 != null && y1 != null && Math.abs(y1 - y0) > 0.5) window.scrollBy(0, y1 - y0); }          // the round's header grows a line once a score is in: the buttons stay under the thumb
 }
 const quickPutts = c => c.p === 0 ? 'no putt' : `${c.p} putt${c.p === 1 ? '' : 's'}${c.fp ? ` from ${c.fp} feet` : ''}`;
 function quickNote(r, hi) {
-  const a = S.ui.adv; if (!a || a.id !== r.id || a.i !== hi - 1) return '';
+  const a = S.ui.adv; if (!a || a.id !== r.id || a.i === hi) return '';
   const h = r.holes[a.i], c = h.card; if (!c) return '';
-  return `<div class="note maphint" id="advNote"><span><b>Hole ${hi} saved:</b> ${c.s}, ${quickPutts(c)}.</span><button type="button" class="btn ghost sm" data-act="hole" data-i="${a.i}">Change it</button></div>`;
+  return `<div class="note maphint" id="advNote"><span><b>Hole ${a.i + 1} saved:</b> ${c.s}, ${quickPutts(c)}.</span><button type="button" class="btn ghost sm" data-act="hole" data-i="${a.i}">Change it</button></div>`;
 }
 function quickCard(r, hi, ha) {
   const h = r.holes[hi], c = h.card || {}, p3 = h.par === 3, bag = longClubs(), last = hi === r.holes.length - 1, wrong = quickWrong(h);
   const b = (act, v, label, on, sub = '') => `<button type="button" class="qb" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${label}${sub ? `<small>${sub}</small>` : ''}</button>`;
   const row = (t, inner, n) => `<div class="qrow"><span class="lbl">${t}</span><div class="${n ? 'qg' : 'qw'}"${n ? ` style="--n:${n}"` : ''}>${inner}</div></div>`;
   const tee = p3 ? [[1, 'Left'], [3, 'Green'], [2, 'Right'], [4, 'Short'], [6, 'Long']] : [[1, 'Left'], [3, 'Fairway'], [2, 'Right'], [5, 'Other miss']];
-  let list = S.ui.qAll ? bag : p3 ? bag.slice().sort((p, q) => Math.abs(reachOf(p) - h.yards) - Math.abs(reachOf(q) - h.yards)).slice(0, 4).sort((p, q) => reachOf(q) - reachOf(p)) : bag.slice(0, 4);
+  let list = S.ui.qAll ? bag : p3 ? bag.slice().sort((p, q) => Math.abs(reachOf(p) - (h.ty || h.yards)) - Math.abs(reachOf(q) - (h.ty || h.yards))).slice(0, 4).sort((p, q) => reachOf(q) - reachOf(p)) : bag.slice(0, 4);
   if (c.c && !list.some(k => k.id === c.c)) list = list.slice(0, 3).concat(bag.filter(k => k.id === c.c));          // the club in use always shows, in the same row
   const times = v => String(c.pen || '').split(v).length - 1, pen = (v, l) => b('qPen', v, l + (times(v) > 1 ? ` ×${times(v)}` : ''), times(v));
   const nm = d => d === -1 ? 'Birdie' : d === 0 ? 'Par' : d === 1 ? 'Bogey' : d === 2 ? 'Double' : d === 3 ? 'Triple' : d > 0 ? `+${d}` : `−${-d}`, sc = v => b('qS', v, v, c.s === v, nm(v - h.par));
@@ -539,14 +699,14 @@ function quickCard(r, hi, ha) {
     ${+h.yards > 0 ? '' : `<label class="f inline">Hole plays<input id="q-yds" type="text" inputmode="numeric" autocomplete="off" data-ch="qYds" value=""><span>yards: needed for strokes gained</span></label>`}
     ${row(`Hole ${hi + 1}: tee shot`, tee.map(([v, l]) => b('qT', v, l, c.t === v)).join(''), tee.length)}
     ${row(`Club off the tee${c.c && c.cg ? ' <em class="tag alt" id="qGuess">Guess</em>' : ''}`, list.map(k => b('qC', k.id, esc(k.name), c.c === k.id)).join('') + (S.ui.qAll || bag.length <= list.length ? '' : `<button type="button" class="qb" data-act="qAll">More</button>`), 5)}
-    ${row('Penalty, only if there was one', pen('W', 'Water') + pen('O', 'OB, lost') + pen('P', 'Other') + (penCount(c) ? b('qTp', 1, 'Off the tee', c.tp) : ''), penCount(c) ? 4 : 3)}
+    ${row('Penalty, only if there was one', pen('W', 'Water') + pen('O', 'OB, lost') + pen('P', 'Other') + (penCount(c) ? b('qTp', 1, 'Off the tee', c.tp) : ''), 4)}
     <div class="${c.p === 0 ? 'qoff' : ''}">${row(c.p === 0 ? 'First putt: none, holed from off the green' : 'First putt, feet', FEET.map(f => b('qFp', f, f === 60 ? '60+' : f, c.fp === f)).join(''), 7)}</div>
     ${row('Putts', [0, 1, 2, 3, 4, 5].map(v => b('qP', v, v, c.p === v)).join(''), 6)}
     ${row('Score, penalties included', main.map(sc).join('') + (more ? '' : `<button type="button" class="qb" data-act="qMore" aria-label="Other scores">…</button>`) + (more ? rest.map(sc).join('') : ''), more ? 6 : 7)}
     ${row('Right target, full commitment?', b('qOk', 1, 'Yes', h.ok === 1) + b('qOk', 0, 'No', h.ok === 0), 2)}
     ${wrong ? `<p class="err" role="alert">${wrong}</p>` : ''}`;
   if (ha.done) out += `<div class="holed"><div class="res"><span class="big num">${ha.score}</span><span>${scoreName(ha.score - h.par)}</span>${sgChip(ha.sgTot)}</div>
-      <div class="btnrow">${last ? `<button class="btn flag" type="button" data-act="finishRound">Finish round</button>` : `<button class="btn flag" type="button" data-act="hole" data-i="${hi + 1}">Next hole ›</button>`}</div></div>
+      <div class="btnrow">${onward(r, hi)}</div></div>
       ${ha.two ? `<p class="sub">Strokes gained: ${fmt(ha.two.green)} getting on the green, ${fmt(ha.two.putt)} putting.</p>` : ''}`;
   out += `<div class="btnrow">${h.card ? (S.ui.confirm === 'qClear' ? `<span>Clear this hole?</span><button class="btn sm danger ghost" type="button" data-act="qClear">Clear</button><button class="btn sm ghost" type="button" data-act="cancel">Keep</button>` : `<button class="btn ghost sm" type="button" data-act="ask" data-v="qClear">Clear this hole</button>`) : `<button class="btn ghost sm" type="button" data-act="logMode" data-v="shot">Log every shot instead</button>`}</div>
     <p class="sub">${ha.done ? 'Saved. Tap anything to correct it.' : `Tap in any order. ${last ? '' : 'When everything is answered the app moves to the next hole. '}The last question is about every shot on the hole: judge the decision, not where the ball finished.`}</p></section>`;
@@ -818,21 +978,20 @@ function buildCardImport(X, cs) {
 }
 /** A round logged in this app that is also in the file being imported: the same day and the same holes, with at least 8 in 10 scores equal. It is left
     out, or every one of its holes would count twice in the stats. */
-function markTwins(out) {
-  out.twin = 0;
-  const own = Object.values(S.rounds).filter(r => !r.example && !isCardRound(r) && hasPlay(r));
-  out.rounds.forEach(x => {
-    if (x.state !== 'fresh') return;
-    const twin = own.some(r => {
+function twinOf(x) {
+  const sc = i => { const h = x.holes[i]; return h.card && !(h.shots || []).length ? +h.card.s : h.done ? h.shots.length + h.shots.reduce((t, s) => t + (s.p || 0), 0) : null; };
+  return Object.values(S.rounds).find(r => { if (r.example || r.id === x.id || !hasPlay(r)) return false;
       if (r.date !== x.date) return false;
       const o = opts(), a = E.analyzeRound(r, base(), o), score = {}, order = [];
       r.holes.forEach((h, i) => { const s = a.holes[i].done ? a.holes[i].score : null; score[h.cid + '|' + h.n] = s; order.push(s); });
       const linked = x.holes.some(h => (h.cid + '|' + h.n) in score), got = x.holes.map((h, i) => linked ? score[h.cid + '|' + h.n] : order[i]);
-      const known = got.filter(s => s != null).length, same = got.filter((s, i) => s != null && s === +x.holes[i].card.s).length;
+      const known = got.filter((s, i) => s != null && sc(i) != null).length, same = got.filter((s, i) => s != null && s === sc(i)).length;
       return known >= 6 && same >= 0.8 * known;
     });
-    if (twin) { x.state = 'twin'; out.fresh--; out.twin++; }
-  });
+}
+function markTwins(out) {
+  out.twin = 0;
+  out.rounds.forEach(x => { if (x.state === 'fresh' && twinOf(x)) { x.state = 'twin'; out.fresh--; out.twin++; } });
   return out;
 }
 const problemsHtml = o => (o.problems && o.problems.length) ? `<div class="note"><b>${o.problems.length} thing${o.problems.length > 1 ? 's' : ''} to check in the file</b><ul class="how">${o.problems.slice(0, 8).map(p => `<li>${esc(p)}</li>`).join('')}</ul>${o.problems.length > 8 ? `<p>And ${o.problems.length - 8} more. Fix these and choose the file again to see the rest.</p>` : ''}</div>` : '';
@@ -849,7 +1008,7 @@ function vImport() {
   if (im.status === 'ready') {
     const o = im.out, d0 = o.rounds[0], d1 = o.rounds[o.rounds.length - 1];
     h += `<div class="kv"><div><b>${o.rounds.length}</b><span>${CARD ? 'Rounds' : 'Rounds with hole cards'}</span></div><div><b>${o.holes}</b><span>Holes</span></div><div><b>${o.fresh}</b><span>New</span></div><div><b>${o.changed}</b><span>Changed</span></div><div><b>${o.same}</b><span>Already imported</span></div></div>
-      <p class="sub">${esc(im.name)}: ${d0 ? `${dateLabel(d0.date)} to ${dateLabel(d1.date)}` : 'no rounds'}.${o.skipped ? ` ${o.skipped} score${o.skipped > 1 ? 's' : ''} without a hole-by-hole card will be skipped.` : ''}${o.noYards ? ` ${o.noYards} hole${o.noYards > 1 ? 's have' : ' has'} no yardage, so no strokes gained there.` : ''}${o.courses.length ? ` Adds ${o.courses.length} course${o.courses.length > 1 ? 's' : ''} to your list: ${esc(o.courses.map(c => c.name).join(', '))}.` : ''}${o.example ? ' The example row was skipped.' : ''}${o.twin ? ` ${o.twin} round${o.twin > 1 ? 's' : ''} you logged in this app ${o.twin > 1 ? 'are' : 'is'} left out, so ${o.twin > 1 ? 'they do' : 'it does'} not count twice.` : ''}</p>${problemsHtml(o)}
+      <p class="sub">${esc(im.name)}: ${d0 ? `${dateLabel(d0.date)} to ${dateLabel(d1.date)}` : 'no rounds'}.${o.skipped ? ` ${o.skipped} score${o.skipped > 1 ? 's' : ''} without a hole-by-hole card will be skipped.` : ''}${o.noYards ? ` ${o.noYards} hole${o.noYards > 1 ? 's have' : ' has'} no yardage, so no strokes gained there.` : ''}${o.courses.length ? ` Adds ${o.courses.length} course${o.courses.length > 1 ? 's' : ''} to your list: ${esc(o.courses.map(c => c.name).join(', '))}.` : ''}${o.example ? ' The example row was skipped.' : ''}${o.twin ? ` ${o.twin} round${o.twin > 1 ? 's' : ''} already here ${o.twin > 1 ? 'are' : 'is'} left out, so ${o.twin > 1 ? 'they do' : 'it does'} not count twice.` : ''}</p>${problemsHtml(o)}
       <div class="btnrow">${o.fresh + o.changed ? `<button class="btn flag" data-act="grintImport">Import ${o.fresh + o.changed} round${o.fresh + o.changed > 1 ? 's' : ''}</button>` : `<span class="sub">Nothing new to import.</span>`}<button class="btn ghost sm" data-act="grintCancel">Cancel</button></div>`;
   }
   return h + `</section>`;
@@ -920,7 +1079,8 @@ function decisionCard(G) {
 function vStats() {
   let rs = statRounds();
   const played = rs.filter(hasPlay), onlyEx = played.length && played.every(r => r.example);
-  if (S.ui.statCourse !== 'all') rs = rs.filter(r => (r.segs || []).some(s => s.courseId === S.ui.statCourse));
+  if (S.ui.statCourse !== 'all' && !courseById(S.ui.statCourse)) S.ui.statCourse = 'all';
+  if (S.ui.statCourse !== 'all') rs = rs.map(r => Object.assign({}, r, { holes: r.holes.filter(h => h.cid === S.ui.statCourse) })).filter(hasPlay);
   if (S.ui.statRange !== 'all') rs = rs.slice(-(+S.ui.statRange));
   const o = opts(), G = E.aggregate(rs, base(), o), bn = E.BASES[base()];
   let h = `<div class="btnrow"><select id="st-course" data-ch="statCourse" aria-label="Course">${opt('all', 'All courses', S.ui.statCourse)}${S.courses.list.map(c => opt(c.id, c.name, S.ui.statCourse)).join('')}</select>
@@ -944,12 +1104,13 @@ function vStats() {
   if (all.some(x => x.r.n)) h += standOut(all, G.shot + nq);
   h += decisionCard(G);
   const tk = S.ui.trend;
-  const items = G.rounds.filter(x => tk === 'tot' ? x.a.all.n : tk === 'putt' ? x.a.two.n : x.a.shot).map(x => {
+  const nOf = x => tk === 'tot' ? x.a.all.n : tk === 'putt' ? x.a.two.n : x.a.shot, least = G.rounds.some(x => nOf(x) >= 5) ? 5 : 1, few = G.rounds.filter(x => nOf(x) > 0 && nOf(x) < least).length;
+  const items = G.rounds.filter(x => nOf(x) >= least).map(x => {
     const v = tk === 'tot' ? x.a.all.sg / x.a.all.n * 18 : tk === 'putt' ? x.a.two.putt / x.a.two.n * 18 : x.a.sg[tk] / x.a.shot * 18;
     return { x: dateLabel(x.date).replace(/, \d+$/, ''), v, tip:`${dateLabel(x.date)}: ${fmt(v)} per 18 holes (${x.a.done} holes${x.src === 'grint' ? ', TheGrint' : x.src === 'card' ? ', scorecard' : ''})` };
   });
   h += `<section class="card"><div class="btnrow"><h2 class="h2">Round by round</h2><span class="grow"></span>${seg('trend', tk, [['tot','Total'],['ott','Tee'],['app','Approach'],['arg','Short'],['putt','Putting']])}</div>
-    ${items.length ? `<div class="chartbox">${divBarsSvg(items)}</div><p class="sub">Each bar is one round, scaled to 18 holes, oldest on the left.${tk === 'tot' ? '' : tk === 'putt' ? ' Only holes with the length of the first putt count here.' : ' Only shot-logged rounds have this split.'}</p>` : `<p class="empty">No shot-logged rounds in this filter yet.</p>`}</section>`;
+    ${items.length ? `<div class="chartbox">${divBarsSvg(items)}</div><p class="sub">Each bar is one round, scaled to 18 holes, oldest on the left.${few ? ` ${few} with fewer than 5 holes ${few > 1 ? 'are' : 'is'} left out here.` : ''}${tk === 'tot' ? '' : tk === 'putt' ? ' Only holes with the length of the first putt count here.' : ' Only shot-logged rounds have this split.'}</p>` : `<p class="empty">No shot-logged rounds in this filter yet.</p>`}</section>`;
   const mk = E.MAKE[base()], sgc = r => sgChip(r.per), T = G.tee;
   h += `<div class="cols">${T.n ? `<section class="card"><h3 class="h3">Tee shots on par 4s and 5s, all rounds</h3><div class="kv"><div><b>${pc(T.F, T.n)}</b><span>Fairway</span></div><div><b>${pc(T.L, T.n)}</b><span>Missed left</span></div><div><b>${pc(T.R, T.n)}</b><span>Missed right</span></div><div><b>${T.n}</b><span>Tee shots</span></div></div></section>` : ''}
     ${bk.ott.length ? `<section class="card"><h3 class="h3">Off the tee by club</h3>${tbl(['Club','Shots','SG / shot','Fairway','Penalty','Miss L','Miss R'], bk.ott.map(r => [esc(clubName(r.club) || '–'), r.n, sgc(r), num(r.fw, 0) + '%', num(r.pen, 0) + '%', num(r.left, 0) + '%', num(r.right, 0) + '%']))}</section>` : ''}
@@ -957,7 +1118,7 @@ function vStats() {
     ${bk.app.some(r => r.n) ? `<section class="card"><h3 class="h3">Approach by distance</h3>${tbl(['Yards','Shots','SG / shot','On green','Avg leave'], bk.app.filter(r => r.n).map(r => [r.label, r.n, sgc(r), num(r.green, 0) + '%', num(r.prox, 0) + ' ft']))}</section>` : ''}
     ${bk.arg.length ? `<section class="card"><h3 class="h3">Around the green, inside ${o.argYards} yds</h3>${tbl(['Lie','Shots','SG / shot','Up-and-down','Avg leave'], bk.arg.map(r => [r.label, r.n, sgc(r), num(r.ud, 0) + '%', num(r.prox, 0) + ' ft']))}</section>` : ''}
     ${bk.putt.some(r => r.n) ? `<section class="card"><h3 class="h3">Putting by length</h3>${tbl(['Feet','Putts','SG / putt','Made', bn + ' makes'], bk.putt.filter(r => r.n).map(r => [r.label, r.n, sgc(r), num(r.made, 0) + '%', mk[r.band] + '%']))}</section>` : ''}</div>`;
-  const t5 = T5(o), ty = E.TYPICAL, t5v = i => i < 3 ? G.t5[i] * k : (G.shot ? G.t5[i] * ks : null);
+  const t5 = T5(o), ty = E.TYPICAL, t5v = i => i === 2 ? (G.puttN ? G.t5[2] / G.puttN * 18 : null) : i < 2 ? G.t5[i] * k : (G.shot ? G.t5[i] * ks : null);
   h += `<div class="cols"><section class="card"><h3 class="h3">Tiger 5 mistakes per 18</h3><div class="t5">${t5.map((l, i) => `<div><span>${l}</span><b class="num">${num(t5v(i), 1)}</b></div>`).join('')}</div>${nCard ? `<p class="sub">The first three count every round. The last two need shot distances, so they count shot-logged rounds only.</p>` : ''}</section>
     <section class="card"><h3 class="h3">You vs a typical round</h3>${tbl(['','You'].concat(HK.map(b => HS[b])), [
       ['Score, par 72', num(72 + (G.score - G.par) * k, 1)].concat(HK.map(b => ty[b].score.toFixed(1))),
@@ -965,7 +1126,7 @@ function vStats() {
       ['Fairways', pc(G.fir, G.firN)].concat(HK.map(b => ty[b].fir + '%')),
       ['To the green', G.puttN ? num(G.reach / G.puttN * 18, 1) : '–'].concat(HK.map(b => num(typReach(b), 1))),
       ['Putts', G.puttN ? num(G.putts / G.puttN * 18, 1) : '–'].concat(HK.map(b => ty[b].putts.toFixed(1))),
-      ['Three-putts', num(G.t5[2] * k, 1)].concat(HK.map(b => ty[b].tp.toFixed(1))),
+      ['Three-putts', num(t5v(2), 1)].concat(HK.map(b => ty[b].tp.toFixed(1))),
       ['Up-and-down', pc(G.ud, G.udN)].concat(HK.map(b => ty[b].ud + '%')),
       ['Doubles or worse', num(G.t5[1] * k, 1)].concat(HK.map(b => ty[b].dbl.toFixed(1))),
       ['Penalties', num(G.pens * k, 1)].concat(HK.map(b => ty[b].pens.toFixed(1)))])}<p class="src">Columns are a scratch golfer and 5, 10, 15 and 20 handicaps. Typical figures: Shot Scope data published by Golf Monthly and MyGolfSpy, 2024 to 2026; penalties are a rough guide. Everything is per 18 holes. To the green: strokes used beyond regulation before the first putt. Up-and-down uses shot-logged rounds.</p></section></div>`;
@@ -1006,7 +1167,7 @@ function vCourses() {
         ${tbl(['Hole','Par','Hcp', ...cur.tees.map((t, ti) => `<input class="wide" id="tee-n-${ti}" type="text" data-ch="teeName" data-t="${ti}" value="${esc(t.name)}" aria-label="Tee name">`)],
           cur.holes.map((x, i) => [i + 1, `<input id="h-par-${i}" type="text" inputmode="numeric" data-ch="hPar" data-i="${i}" value="${esc(x.par)}" aria-label="Par, hole ${i + 1}">`, `<input id="h-hcp-${i}" type="text" inputmode="numeric" data-ch="hHcp" data-i="${i}" value="${esc(x.hcp == null ? '' : x.hcp)}" aria-label="Handicap, hole ${i + 1}">`,
             ...cur.tees.map((t, ti) => `<input id="h-y-${ti}-${i}" type="text" inputmode="numeric" data-ch="hYds" data-t="${ti}" data-i="${i}" value="${esc(t.yards[i] == null ? '' : t.yards[i])}" aria-label="${esc(t.name)} yards, hole ${i + 1}">`)]))}
-        <div class="btnrow"><button class="btn ghost sm" data-act="addTee">Add a tee</button>${cur.tees.length > 1 ? `<button class="btn ghost sm" data-act="delTee">Remove last tee</button>` : ''}<span class="grow"></span>
+        <div class="btnrow"><button class="btn ghost sm" data-act="addTee">Add a tee</button>${cur.tees.length > 1 ? (S.ui.confirm === 'delTee' ? `<span>Remove ${esc(cur.tees[cur.tees.length - 1].name)} and its yards?</span><button class="btn sm ghost danger" data-act="delTee">Remove</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn ghost sm" data-act="ask" data-v="delTee">Remove last tee</button>`) : ''}<span class="grow"></span>
         ${S.ui.confirm === 'delCourse' ? `<span>Delete this course and its hole plans?</span><button class="btn sm ghost danger" data-act="delCourse">Delete</button><button class="btn sm ghost" data-act="cancel">Keep</button>` : `<button class="btn sm ghost danger" data-act="ask" data-v="delCourse">Delete course</button>`}</div>`;
     } else {
       h += courseMapRow(cur) + `<p class="sub">Tap a hole for its game plan and your history on it. History is measured against the ${esc(E.BASES[base()])} benchmark.</p><div>` + cur.holes.map((x, i) => {
@@ -1087,7 +1248,8 @@ function avoidWords(p) {
   const brg = SLMap.bearing(p.from, p.tee ? p.pt : p.cen), far = SLMap.dist(p.from, p.tee ? p.pt : p.cen), out = [];
   [['w', 'w', 'water'], ['o', 'o', 'out of bounds'], ['rec', 't', 'trees'], ['snd', 's', 'sand']].forEach(([share, k, word]) => {
     if (!((p.plain.p[share] || 0) >= 0.02 || (p.at.p[share] || 0) >= 0.02)) return;
-    const where = p.haz.filter(h => h.k === k).map(h => { const m = SLMap.centroid(h.p), d = SLMap.dist(p.from, m), a = ((SLMap.bearing(p.from, m) - brg + 540) % 360 - 180) * Math.PI / 180, u = d * Math.sin(a), v = d * Math.cos(a) - far; return { u, v, gap: Math.hypot(u, v) }; }).sort((q, z) => q.gap - z.gap)[0];
+    const flat = q => { const w = SLMap.toXY(p.from, q), t = brg * Math.PI / 180; return [w[0] * Math.cos(t) - w[1] * Math.sin(t), w[0] * Math.sin(t) + w[1] * Math.cos(t) - far]; };
+    const where = p.haz.filter(h => h.k === k).map(h => { const P = h.p.map(flat); return P.map((a, i) => { const b = P[(i + 1) % P.length], d = [b[0] - a[0], b[1] - a[1]], L = d[0] * d[0] + d[1] * d[1], t = L ? Math.max(0, Math.min(1, -(a[0] * d[0] + a[1] * d[1]) / L)) : 0, u = a[0] + t * d[0], v = a[1] + t * d[1]; return { u, v, gap: Math.hypot(u, v) }; }).sort((q, z) => q.gap - z.gap)[0]; }).sort((q, z) => q.gap - z.gap)[0];
     out.push(word + (where ? ' ' + (Math.abs(where.u) >= Math.abs(where.v) * 0.7 ? (where.u < 0 ? 'left' : 'right') : where.v < 0 ? 'short' : 'long') : ''));
   });
   return out.join(', ');
@@ -1123,7 +1285,7 @@ function vPlan() {
 function planModel() {
   const gp = S.ui.gp, c = gp && courseById(gp.cid), x = c && c.holes[gp.n - 1], geo = geoOf(x); if (!geo || roundOn()) return null;
   const p = planCalc(c, gp.n); if (!p) return null;
-  return { key:`plan:${gp.cid}:${gp.n}`, mode:'play', fit:'hole', tee:p.from, teeDrag:true, green:geo.g, flag:p.pin, flagDrag:true, path:[], dots:[], ball:null, from:p.from, haz:hazOf(geo), aim:{ from:p.from, pt:p.pt, sx:p.pat.sx, sy:p.pat.sy, side:p.pat.side }, planAim:null, center:p.from };
+  return { key:`plan:${gp.cid}:${gp.n}`, mode:'play', fit:'hole', tee:p.from, teeDrag:true, green:geo.g, flag:p.pin, flagDrag:true, path:[], dots:[], ball:null, from:p.from, haz:hazOf(geo), aim:{ from:p.from, pt:p.pt, sx:p.pat.sx, sy:p.pat.sy, side:p.pat.side }, planAim:null, center:p.from, gps:false };          // planning at home needs no GPS
 }
 const PLAN_H = {
   tap: ll => { S.ui.gp.pt = ll; S.ui.gp.saved = 0; render(); }, aimMove: ll => PLAN_H.tap(ll),
@@ -1281,16 +1443,18 @@ function loadAb(i) {
 S.ui.lab = { one:{ l0:'fwy', d0:141, l1:'grn', d1:42, pen:0 }, aim:{ sigma:22, fw:30, rough:8, lType:'rec', rType:'ob', len:400, total:270 }, ab:null };
 loadAb(0);
 
+const PRAC = 'strokeLedger.practice';          // set while practice mode is on: a phone that throws the app out of memory ends it without a word
 function practiceOn() {
   if (practice) return;
-  practice = JSON.stringify({ settings:S.settings, courses:S.courses, rounds:S.rounds });
-  S.ui.confirm = null; render();
+  leavePad(); practice = JSON.stringify({ settings:S.settings, courses:S.courses, rounds:S.rounds, pads:S.ui.pads });
+  try { localStorage.setItem(PRAC, '1'); } catch (e) { /* no note afterwards */ }
+  S.ui.confirm = null; S.ui.pracEnd = false; render();
 }
 function practiceOff() {
   if (!practice) return;
-  const j = JSON.parse(practice); practice = null;
+  const j = JSON.parse(practice); practice = null; try { localStorage.removeItem(PRAC); } catch (e) { /* ignore */ }
   S.settings = j.settings; S.courses = j.courses; S.rounds = j.rounds;
-  Object.assign(S.ui, { roundId:null, pad:null, editShot:null, confirm:null, imp:null, backup:'', openHole:null, editCard:false, nr:{} });
+  Object.assign(S.ui, { roundId:null, pad:null, pads:j.pads || {}, editShot:null, confirm:null, imp:null, backup:'', openHole:null, editCard:false, nr:{} });
   if (!courseById(S.ui.statCourse)) S.ui.statCourse = 'all';
   if (!courseById(S.ui.courseId)) S.ui.courseId = null;
   if (!courseById(S.ui.aimCourse)) { S.ui.aimCourse = ''; S.ui.aimHole = ''; }
@@ -1393,6 +1557,13 @@ function vGuide() {
     <ul class="how"><li><b>One entry per hole.</b> Once the hole is over, about seven taps: where the tee shot finished, the first putt's length, putts, score, and whether you picked the right target and committed. The app fills in the tee club as a guess for you to correct, and moves to the next hole when everything is answered.</li>
     <li><b>Every shot.</b> Club, lie and distance for each shot. More taps, and it shows which part of your game before the green costs the strokes.</li>
     <li>You choose when you start a round, and can switch on any hole you have not touched yet. One round can hold both.</li></ul></section>`;
+  h += `<section class="card"><h2 class="h2">On the course</h2>
+    <ul class="how"><li><b>The bar at the bottom</b> always holds the next step: Mark ball here, then where it lies and the club, then Save shot. Nothing has to be scrolled to.</li>
+    <li><b>Put the phone away at any time.</b> The app opens again on the hole you left, with what you had half filled in.</li>
+    <li><b>No signal:</b> the app opens and the distances work. The photo comes back by itself, and the next hole's photo is fetched while you play this one.</li>
+    <li><b>Faint numbers</b> mean the GPS is still finding you, or knows only roughly where you are. The words beside them say which, and how old the position is.</li>
+    <li><b>To move the T, the flag or the ball</b>, tap its pin first, then drag it.</li>
+    <li><b>On the photo</b>, one finger scrolls the page and two fingers move or zoom the photo. Once zoomed in, one finger moves it.</li></ul></section>`;
   h += mapGuide();
   h += `<section class="card"><h2 class="h2">One shot</h2>
     <p class="sub">A shot's strokes gained is what the benchmark expected before it, minus what it expects after, minus the stroke you played. Set a shot and drag the sliders.</p>
@@ -1447,7 +1618,7 @@ function vGuide() {
     ['2 putts, 3 putts', 'Shot pad, on the green', "Ends the hole with that many putts from here. If the next putt's length is typed it is used; a putt with no length counts in the score and the putts, and its strokes gained is added to the putt before it. It has no row in Putting by length."],
     ['Hole plays X yards today', 'First shot of a hole', "The tee shot's strokes gained and the hole's total."],
     ['OB or lost: re-hit', 'Shot pad', 'Adds a penalty stroke and puts the ball back where it was, so that shot scores −2.00.'],
-    ['One entry per hole', 'New round, or the shot pad on an untouched hole', "After the hole: tee result, club, first putt's length, putts, score and one question. It gives total strokes gained, split into getting on the green and putting, plus tee clubs, first putts, greens, fairways, penalties and hole history. It cannot split approaches from the short game: that needs every shot."],
+    ['One entry per hole', 'New round, or the foot of the hole screen', "After the hole: tee result, club, first putt's length, putts, score and one question. It gives total strokes gained, split into getting on the green and putting, plus tee clubs, first putts, greens, fairways, penalties and hole history. It cannot split approaches from the short game: that needs every shot."],
     ["First putt's length", 'One entry per hole', 'Your putting is measured against what the benchmark needs from that length, so a long first putt counts against the shots before it and not against your putting. Tap the nearest length.'],
     ['Right target and full commitment', 'After each hole', 'The Decisions card in Stats: how often you say yes, and what those holes cost next to the others. It never changes strokes gained.'],
     ['Hazards on the map', 'Courses, Edit the map', 'The game plan and the Aim tool steer away from them, and a round shows how far each one is. Water costs a penalty stroke and a drop where the ball crossed in; out of bounds costs a penalty stroke and the shot again.'],
@@ -1466,7 +1637,7 @@ function vGuide() {
 
 /* ---------- Setup ---------- */
 function vSetup() {
-  const st = S.settings, o = opts(), G = E.aggregate(statRounds(), base(), o), px = E.clubProx(G.recs, o);
+  const st = S.settings, o = opts(), G = E.aggregate(statRounds(), base(), o), px = E.clubProx(G.recs.filter(x => { const k = club(x.c); return !k || x.d <= reachOf(k) * 1.1 + 10; }), o);
   let h = vImport() + mapSetup() + `<section class="card" id="bagCard"><h2 class="h2">Your bag</h2><p class="sub">Your clubs and how far you hit them, in yards. Total is where the ball finishes: it picks the club the shot pad suggests. The ± columns describe your shot pattern, one direction at a time: about 2 shots in 3 finish within that many yards left or right of where you aimed, and 2 in 3 within that many long or short. Usual miss is where the middle of your shots sits next to your aim, like 8 R for 8 yards right. Leave it at 0 if you don't know it. The aim tools use them all.</p>
     <p class="sub" id="bagSaved">Each change is saved on this device as soon as you leave the box, and stays for every round until you change it again. Change a carry and the total moves with it, until you type a total yourself.</p>
     ${st.bagEstimated ? `<p class="note">These distances are estimates worked out from a 105 mph driver swing. Replace them with your simulator carries.</p>` : ''}
@@ -1478,7 +1649,7 @@ function vSetup() {
     <div class="btnrow"><label class="f inline">The same usual miss for every club<input id="bag-side-all" type="text" autocomplete="off" autocapitalize="characters" placeholder="8 R" aria-label="usual miss for every club"></label><button type="button" class="btn ghost sm" data-act="sideAll">Set</button></div>
     <div class="chips"><span class="lbl">Add a club</span>${CLUBS.filter(c => !st.bag.some(b => b.id === c.id)).map(c => `<button type="button" class="chip" data-act="addClub" data-v="${c.id}">+ ${esc(c.name)}</button>`).join('')}<button type="button" class="chip" data-act="addClub" data-v="">+ Custom club</button></div>
     <p class="sub">The shot pad shows the clubs in your bag, so keep it to the ones you carry. A club from this list comes with starting distances for you to replace.</p>
-    <p class="sub">"From your rounds" turns the average distance your logged approach shots finish from the hole into a ± figure, once a club has 3 or more shots.</p></section>${gpsClubCard()}
+    <p class="sub">"From your rounds" turns the average distance your logged approach shots finish from the hole into a ± figure, once a club has 3 or more shots. Lay-ups, from further out than the club reaches, are left out.</p></section>${gpsClubCard()}
     <section class="card"><h2 class="h2">Rules</h2><div class="frow"><label class="f">Around the green starts inside, yds<input id="set-arg" type="text" inputmode="numeric" data-ch="setNum" data-k="argYards" value="${esc(st.argYards)}"></label>
     <label class="f">Tiger 5 scoring-club distance, yds<input id="set-wedge" type="text" inputmode="numeric" data-ch="setNum" data-k="wedgeYards" value="${esc(st.wedgeYards)}"></label></div>
     <p class="sub">Shots from the tee on par 4s and 5s count as off the tee. Shots inside the first distance that are not on the green count as around the green. Everything else off the green, par-3 tee shots included, is approach.</p></section>
@@ -1494,30 +1665,38 @@ function vSetup() {
 /** Read a backup. Throws when it is not one, before anything on the device has been touched. */
 function readBackup(txt) {
   const j = JSON.parse(txt); if (!j || j.app !== 'stroke-ledger') throw new Error('x');
-  return { settings:normSettings(j.settings), courses:normCourses(j.courses), rounds:normRounds(j.rounds) };
+  const c = normCourses(j.courses); datePlans(c.list); return { settings:normSettings(j.settings), courses:c, rounds:normRounds(j.rounds) };
 }
 const roundSig = r => JSON.stringify(canonV([r.date, r.segs, r.holes, r.notes || '']));
 const planEmpty = p => !p || !(p.club || p.aim || p.avoid || p.notes || p.ag);
 /** What loading a backup would do here, worked out before it is done. */
 function backupPlan(b) {
-  const o = { file:Object.values(b.rounds).filter(r => !r.example && hasPlay(r)), here:Object.values(S.rounds).filter(r => !r.example && hasPlay(r)), add:[], newer:[], keep:0, same:0,
+  const o = { file:Object.values(b.rounds).filter(r => !r.example && hasPlay(r)), here:Object.values(S.rounds).filter(r => !r.example && hasPlay(r)), add:[], newer:[], swap:[], keep:0, same:0,
     courses:b.courses.list.filter(c => !courseById(c.id)), bag:(bagIsStandard() || !!S.settings.bagEstimated) && !bagIsStandard(b.settings.bag) && !b.settings.bagEstimated };
-  o.file.forEach(r => { const m = S.rounds[r.id]; if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0)) o.newer.push(r); else o.keep++; });
+  const fin = r => r.holes.filter(h => h.done).length, onDay = (rs, d) => rs.filter(r => r.date === d).reduce((n, r) => n + fin(r), 0);          // finished holes, and those of one day
+  o.file.forEach(r => {
+    const m = S.rounds[r.id], t = m ? null : twinOf(r);
+    if (t && isCardRound(t) && !isCardRound(r)) { o.add.push(r); o.swap.push(t.id); }          // the same round with its shots says more than its scorecard: it takes its place
+    else if (t && onDay(o.here, r.date) >= fin(r)) o.same++;
+    else if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0)) o.newer.push(r); else o.keep++;
+  });
+  o.swap = o.swap.filter((id, i) => o.swap.indexOf(id) === i && onDay(o.add.filter(r => !isCardRound(r)), S.rounds[id].date) >= fin(S.rounds[id]));          // never a hole less: a scorecard goes only when what takes its place has all its holes
   return o;
 }
 function restoreChoice() {
   let b = null; try { b = readBackup(S.ui.backup); } catch (e) { return `<div class="note"><p class="err" role="alert">That is not a Stroke Ledger backup. Nothing was changed.</p><div class="btnrow"><button class="btn sm ghost" data-act="cancel">OK</button></div></div>`; }
   const o = backupPlan(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, ds = o.file.map(r => r.date).filter(Boolean).sort();
   const adds = [o.add.length && n(o.add.length, 'round'), o.courses.length && n(o.courses.length, 'course')].filter(Boolean);
-  const will = [adds.length && `add ${adds.join(' and ')}`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
+  const will = [adds.length && `add ${adds.join(' and ')}`, o.swap.length && `put the shots of ${n(o.swap.length, 'round')} in place of the scorecard`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
   return `<div class="note bknag" id="bkChoice"><p>The backup holds <b>${n(o.file.length, 'round')}</b>${ds.length ? ` (${dateLabel(ds[0])} to ${dateLabel(ds[ds.length - 1])})` : ''} and ${n(b.courses.list.length, 'course')}. This device has ${n(o.here.length, 'round')}.</p>
-    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : 'change nothing: everything in it is already here'}. Nothing on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.</p>
+    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : 'change nothing: everything in it is already here'}. ${o.swap.length ? 'Nothing else' : 'Nothing'} on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.</p>
     <p><b>Replace everything</b> puts the backup in place of the courses, rounds, bag and settings on this device.</p>
     <div class="btnrow"><button class="btn sm" data-act="mergeBackup">Add to what is here</button><button class="btn sm ghost danger" data-act="restore">Replace everything</button><button class="btn sm ghost" data-act="cancel">Cancel</button></div></div>`;
 }
 /** Add a backup to this device. Rounds that are missing here come in; a round in both keeps the version changed last; plans, pins and the bag on this device stay. */
 function mergeBackup(b) {
-  const o = backupPlan(b), rs = o.add.concat(o.newer); let ch = false;
+  const o = backupPlan(b), rs = o.add.concat(o.newer); let ch = false; o.swap.forEach(removeRound);
+  { const nm = Object.assign({}, b.settings.gone), was = S.settings.gone || {}, more = {}; b.settings.bag.forEach(k => { nm[k.id] = k.name; }); Object.keys(nm).forEach(id => { if (!club(id) && !was[id] && !CLUBS.some(x => x.id === id)) more[id] = nm[id]; }); if (Object.keys(more).length) { S.settings.gone = Object.assign({}, was, more); touchSettings(); } }          // the names of clubs this bag does not have
   rs.forEach(r => { S.rounds[r.id] = r; if (!practice) { delete S.tomb[r.id]; S.dirty.r[r.id] = true; } });
   b.courses.list.forEach(c => {
     const m = courseById(c.id); if (!m) { S.courses.list.push(c); ch = true; return; }
@@ -1547,7 +1726,12 @@ const pinOf = (h, geo) => (h.pin && SLMap.ok(h.pin)) ? h.pin : SLMap.centroid(ge
 const backTo = s => Object.assign({ lie:s.lie, d:s.d }, s.g ? { g:s.g } : {});          // the ball goes back to where a removed shot was hit from
 /** Where the ball lies now, if the map knows: the last pin dropped, or the tee before the first shot. */
 function spotOf(h, geo) { if (!h.shots.length) return teeOf(h, geo); const st = startPos(h); return st.g && SLMap.ok(st.g) ? st.g : null; }
-const say = t => { const m = $('#markMsg') || $('#mapNote'); if (m) m.textContent = t; };
+/** A line of news about the map, wherever the golfer is looking: next to the button on the page, and in the bar at the bottom of the screen. */
+const say = t => { [$('#markMsg') || $('#mapNote'), $('#dockMsg')].forEach(m => { if (m) m.textContent = t; }); tell(t); };
+/** For VoiceOver: a line that is never drawn again, so what is written in it is read out. */
+const tell = t => { let e = $('#live'); if (!e) { e = document.createElement('p'); e.id = 'live'; e.className = 'sr'; e.setAttribute('role', 'status'); document.body.appendChild(e); } if (t && e.textContent !== t) e.textContent = t; };
+/** Write a piece of the page only when it says something new: a button that is replaced for nothing can lose the tap that was on it. */
+const put = (el, html) => { if (el && el._was !== html) { el._was = html; el.innerHTML = html; } };
 /** Courses that come with the app can bring their tee and green pins. A hole the golfer mapped is never overwritten. */
 function mergeGeo() {
   const G = window.SL_GEO; if (!MAPS || !G || !G.courses) return;
@@ -1566,7 +1750,7 @@ function mergeGeo() {
 /** The aim point and shot pattern for the shot about to be played. */
 function aimState(r, hi, geo) {
   const a = S.ui.aim, h = r.holes[hi];
-  if (liveRound(r)) return null;
+  if (hush(r)) return null;
   if (!a || !a.on || a.key !== `${r.id}:${hi}:${h.shots.length}` || h.done || !SLMap.ok(a.from)) return null;
   const x = holeDef(h), plan = (x && x.plan) || {}, pin = pinOf(h, geo), c = SLMap.centroid(geo.g), from = a.from, toPin = SLMap.dist(from, pin);
   const lie = h.shots.length ? startPos(h).lie : 'tee', teeShot = lie === 'tee' && h.par >= 4;
@@ -1611,8 +1795,9 @@ function playModel(r, hi) {
   h.shots.forEach((s, i) => { if (i) add(s.g, s.lie, i); });
   if (h.done) { pts.push(pin); lab.push(0); } else if (h.shots.length && h.next) add(h.next.g, h.next.lie, h.shots.length);
   const dots = pts.map((q, k) => q && lab[k] > 0 ? [q, lab[k]] : null).filter(Boolean);
-  return { key:`play:${r.id}:${hi}:${h.shots.length}:${h.done ? 1 : 0}`, mode:'play', fit: h.shots.length && !h.done ? 'shot' : 'hole', tee, teeDrag:!h.done, green:geo.g, flag:pin, flagDrag:!h.done, path:pts, dots,
-    ball: quick ? meas && good(meas.ll) : !h.done && p && good(p.g), from: h.done ? null : spotOf(h, geo), haz: hazOf(geo), aim: a ? { from:a.from, pt:a.pt, sx:a.sx, sy:a.sy, side:a.side } : null, planAim: !h.shots.length && x.plan ? good(x.plan.ag) : null, center: tee || pin };
+  return { key:`play:${r.id}:${hi}:${h.shots.length}:${h.done ? 1 : 0}`, mode:'play', fit: h.shots.length && !h.done ? 'shot' : 'hole', lift:true, ballDrag:!h.done, tee, teeDrag:!h.done, green:geo.g, flag:pin, flagDrag:!h.done, path:pts, dots,
+    ball: quick ? meas && good(meas.ll) : !h.done && p && good(p.g), from: h.done ? null : spotOf(h, geo), haz: hazOf(geo), aim: a ? { from:a.from, pt:a.pt, sx:a.sx, sy:a.sy, side:a.side } : null, planAim: !h.shots.length && x.plan ? good(x.plan.ag) : null, center: tee || pin,
+    ahead: [1, 2].map(k => r.holes[hi + k] && geoOf(holeDef(r.holes[hi + k]))).filter(q => q && SLMap.ok(q.t)).map(q => ({ t:q.t, g:q.g })) };          // the photo of the holes to come is fetched while this one is played
 }
 function mapPanel(r, hi) {
   if (!MAPS) return '';
@@ -1620,59 +1805,93 @@ function mapPanel(r, hi) {
   if (!geo) return `<div class="note maphint"><span>Hole ${h.n} is not on the map yet. Mark its tee and green once to get distances and shot pins.</span><button type="button" class="btn ghost sm" data-act="mapEd" data-cid="${esc(h.cid)}" data-n="${h.n}" data-back="1">Map this hole</button></div>`;
   const a = aimState(r, hi, geo);
   return `<div class="fcb" id="fcb"></div><p class="sub" id="hazLine" hidden></p><div class="mapwrap"><div class="mapslot" id="mapSlot"></div>
-    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done || liveRound(r) ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}${quickOn(r, h) && !h.done ? '<button type="button" class="logb" data-act="qGo">Log</button>' : ''}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : quickOn(r, h) && !h.done ? `<p class="note" id="measMsg" hidden></p><p class="sub" id="mapNote">Tap the photo to measure to any spot. Tees moved today? Drag the T.</p>${h.tg ? '<div class="btnrow"><button type="button" class="btn ghost sm" data-act="resetTee">Reset the tee</button></div>' : ''}` : ''}`;
+    <div class="maptools"><button type="button" data-act="mapView" data-v="hole">Hole</button><button type="button" data-act="mapView" data-v="green">Green</button><button type="button" data-act="mapView" data-v="me">Me</button>${h.done || hush(r) ? '' : `<button type="button" class="aimb" data-act="aimToggle" aria-pressed="${!!a}">Aim</button>`}${quickOn(r, h) && !h.done ? '<button type="button" class="logb" data-act="qGo">Log</button>' : ''}<div class="gpsbar" id="gpsBar"></div></div></div>${a ? aimBar(a) : quickOn(r, h) && !h.done ? `<p class="note" id="measMsg" hidden></p><p class="sub" id="mapNote">Tap the photo to measure to any spot. Tees moved today? Tap the T, then drag it.</p>${h.tg ? '<div class="btnrow"><button type="button" class="btn ghost sm" data-act="resetTee">Reset the tee</button></div>' : ''}` : ''}`;
 }
 /** What lies ahead between here and the green, nearest first: "Water right 118 to 171" is how far to reach it, and to be past all of it. */
 function hazAhead(from, geo) {
-  const c = SLMap.centroid(geo.g), brg = SLMap.bearing(from, c), far = SLMap.dist(from, c);
-  return hazOf(geo).filter(z => z.k !== 'f').map(z => { const m = SLMap.centroid(z.p), a = ((SLMap.bearing(from, m) - brg + 540) % 360 - 180) * Math.PI / 180, d = SLMap.dist(from, m), s = SLMap.span(from, z.p); return { z, u: d * Math.sin(a), v: d * Math.cos(a), s }; })
-    .filter(q => q.v > 0 && q.s.near >= 5 && q.s.near < far + 25 && Math.abs(q.u) < 90).sort((a, b) => a.s.near - b.s.near).slice(0, 4)
-    .map(q => `${HZN[q.z.k]} ${Math.abs(q.u) < 8 ? 'on your line' : q.u < 0 ? 'left' : 'right'} ${yds(q.s.near)} to ${yds(q.s.far)} yds`).join(' · ');
+  const c = SLMap.centroid(geo.g), th = SLMap.bearing(from, c) * Math.PI / 180, co = Math.cos(th), si = Math.sin(th), past = SLMap.dist(from, c) + 25;
+  const flat = p => { const v = SLMap.toXY(from, p); return [v[0] * co - v[1] * si, v[0] * si + v[1] * co]; };          // yards right of the line to the green, and yards ahead
+  const at = (a, b, x, y) => { const t = x / (x - y); return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]; };
+  const cut = (S, f) => S.map(([a, b]) => { const x = f(a), y = f(b); return x < 0 && y < 0 ? null : x >= 0 && y >= 0 ? [a, b] : x >= 0 ? [a, at(a, b, x, y)] : [at(a, b, x, y), b]; }).filter(Boolean);          // the edges, or what is left of them, on one side of a line
+  const reach = S => ({ near: Math.min(...S.map(([a, b]) => { const d = [b[0] - a[0], b[1] - a[1]], L = d[0] * d[0] + d[1] * d[1], t = L ? Math.max(0, Math.min(1, -(a[0] * d[0] + a[1] * d[1]) / L)) : 0; return Math.hypot(a[0] + t * d[0], a[1] + t * d[1]); })), far: Math.max(...S.flat().map(q => Math.hypot(q[0], q[1]))) });
+  return hazOf(geo).filter(z => z.k !== 'f').flatMap(z => {
+    const P = z.p.map(flat), all = P.map((a, i) => [a, P[(i + 1) % P.length]]), S = cut(all, q => q[1] - 2), out = []; if (!S.length) return out;          // only what is still ahead
+    if (SLMap.inPoly(from, z.p)) return [{ z, side:'around you', s:{ near:0, far:reach(S).far } }];          // drawn with a thumb and read by a GPS a few yards off: an edge you stand on is not gone
+    let v = all.filter(([a, b]) => (a[0] < 0) !== (b[0] < 0)).map(([a, b]) => at(a, b, a[0], b[0])[1]).filter(y => y > 0);          // where the line to the green crosses it
+    if (!v.length) { v = cut(cut(S, q => q[0] + 5), q => 5 - q[0]).flat().map(q => q[1]); if (v.length && Math.min(...v) < 15) v = []; }          // within 5 yards of the line counts too, unless it runs beside the golfer
+    const on = v.length ? Math.min(...v) : Infinity; if (on < past) out.push({ z, side:'on your line', s:{ near:on, far:Math.max(...v) } });
+    [['left', -1], ['right', 1]].forEach(([side, k]) => {          // one outline can run beside the hole and turn across it further on: the part beside you is told as well when it comes clearly sooner
+      const T = cut(S, q => k * q[0]); if (!T.length) return; const s = reach(T);
+      if (s.near < past && Math.min(...T.flat().map(q => Math.abs(q[0]))) < 90 && !(on < past && s.near > on - 25)) out.push({ z, side, s });
+    });
+    return out;
+  }).sort((a, b) => a.s.near - b.s.near).slice(0, 4).map(q => `${q.z.k === 'o' ? 'OB' : HZN[q.z.k]} ${q.side === 'on your line' ? 'ahead' : q.side} ${yds(q.s.near)}–${yds(q.s.far)}`).join(' · ');
 }
 /** The numbers that move as you walk: written straight into the page on every GPS fix, without redrawing the screen. */
 function liveMap() {
   const bar = $('#gpsBar'), g = MAPS && SLMap.gps; if (!bar || !g) return;
   const fx = SLMap.fresh();
   const tap = g.mode === 'tap', acc = fx ? `GPS<b>± ${yds(fx.acc * SLMap.YD)} yd</b>` : '';
-  bar.innerHTML = !g.want ? `<button type="button" class="off" data-act="gpsOn">GPS off</button>` : g.err && !fx ? `<button type="button" class="bad" data-act="${tap ? 'gpsFix' : 'gpsOn'}" title="${esc(g.err)}">No GPS</button>`
-    : tap ? `<button type="button" data-act="gpsFix" title="Battery saver: tap for a GPS position">${fx ? acc : 'Get GPS'}</button>` : fx ? `<span>${acc}</span>` : `<span>GPS<b>…</b></span>`;
+  put(bar, !g.want ? `<button type="button" class="off" data-act="gpsOn">GPS off</button>` : g.err && !fx ? `<button type="button" class="bad" data-act="${tap ? 'gpsFix' : 'gpsOn'}" title="${esc(g.err)}">No GPS</button>`
+    : tap ? `<button type="button" data-act="gpsFix" title="Battery saver: tap for a GPS position">${fx ? acc : 'Get GPS'}</button>` : fx ? `<span>${acc}</span>` : `<span>GPS<b>…</b></span>`);
   const box = $('#fcb'), r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!box || !geo) return;
   const c = SLMap.centroid(geo.g), near = fx && SLMap.dist(fx.ll, c) < 900, p = S.ui.pad;
   const mm = $('#measMsg'), ms = mm && measOf(r, S.ui.hole);
   if (mm) {
-    const a = near ? fx.ll : teeOf(h, geo); mm.hidden = !(ms && a);
-    if (ms && a) mm.textContent = `The pin is ${yds(SLMap.dist(a, ms.ll))} yards from ${near ? 'you' : 'the tee'} and ${yds(SLMap.dist(ms.ll, pinOf(h, geo)))} from ${h.pin ? 'the flag' : 'the middle of the green'}.`;
+    const a = near ? fx.ll : teeOf(h, geo); if (mm.hidden !== !(ms && a)) mm.hidden = !(ms && a);
+    if (ms && a) (t => { mm.textContent = t; const dm = $('#dockMsg'); if (dm && dm.textContent !== t) dm.textContent = t; })(`The pin is ${yds(SLMap.dist(a, ms.ll))} yards from ${near ? 'you' : 'the tee'} and ${yds(SLMap.dist(ms.ll, pinOf(h, geo)))} from ${h.pin ? 'the flag' : 'the middle of the green'}.`);
   }
   const from = near ? fx.ll : (!h.done && p && p.g) || (h.done ? null : spotOf(h, geo)), hl = $('#hazLine');
-  if (hl) { const t = from ? hazAhead(from, geo) : ''; hl.textContent = t; hl.hidden = !t; }
-  if (!from) { box.innerHTML = ''; return; }
-  const age = near ? Math.floor((Date.now() - fx.t) / 10000) * 10 : 0;
-  const d = SLMap.fcb(from, geo.g), src = near ? (age ? `from you, ${age} s ago` : 'from you') : (!h.done && p && p.g) ? 'from the pin' : h.shots.length ? 'from the ball' : 'from the tee';
+  if (hl) { const has = hazOf(geo).some(z => z.k !== 'f'), t = (from && hazAhead(from, geo)) || (has && !h.done ? 'Nothing drawn on this hole is ahead of you.' : ''); if (hl.textContent !== t) hl.textContent = t; if (hl.hidden !== !t) hl.hidden = !t; }          // the line stays while the hole has outlines: one that comes and goes moves everything under it
+  const bare = !box.firstChild, fill = html => { put(box, html); const slot = $('#mapSlot'); if (slot && bare !== !box.firstChild) sizePhoto(slot); };          // the numbers come or go: the photo gives them the room at once
+  if (!from) { fill(''); return; }
+  // Just unlocked: until the GPS answers, the numbers are from the tee or the last ball. They go faint and say so, or a golfer at 150 reads the 378 of the tee.
+  const age = near ? Math.floor((Date.now() - fx.t) / 10000) * 10 : 0, off = near ? fx.acc * SLMap.YD : 0, find = !near && !h.done && SLMap.finding();
+  box.classList.toggle('wait', find || off > 25);
+  const d = SLMap.fcb(from, geo.g), src = (near ? (age ? `from you, ${age} s ago` : off > 25 ? `from you, give or take ${yds(off)}` : 'from you') : (!h.done && p && p.g) ? 'from the pin' : h.shots.length ? 'from the ball' : 'from the tee') + (find ? '<b>finding you…</b>' : '');
   const cell = (l, v, cls) => `<span class="${cls || ''}"><i>${l}</i><b class="num">${v == null ? '–' : yds(v)}</b></span>`;
-  box.innerHTML = `<div class="nums">${d.inside ? `<span class="on"><b>On the green</b></span>` : cell('Front', d.f) + cell('Centre', d.c, 'c') + cell('Back', d.b)}${h.pin && !d.inside ? cell('Flag', SLMap.dist(from, pinOf(h, geo)), 'fl') : ''}</div><em>${src}</em>`;
+  fill(`<div class="nums">${d.inside ? `<span class="on"><b>On the green</b></span>` : cell('Front', d.f) + cell('Centre', d.c, 'c') + cell('Back', d.b)}${h.pin && !d.inside ? cell('Flag', SLMap.dist(from, pinOf(h, geo)), 'fl') : ''}</div><em>${src}</em>`);
 }
 const ageOf = fx => { const s = Math.round((Date.now() - fx.t) / 1000); return s >= 4 ? s : 0; };          // seconds, or 0 for a position that is as good as now
 /** Battery saver: one position shows for a minute. The distances say how old it is, so a walk in between is not mistaken for standing still. */
 function tapTick() { clearInterval(timers.fix); timers.fix = setInterval(() => { if (SLMap.gps.mode !== 'tap' || !SLMap.fresh()) clearInterval(timers.fix); liveMap(); }, 5000); }
-/** Drop the pin for where the ball finished and fill in what the map can tell: the distance left, and whether it is on the green. */
-function setBall(ll) {
+/** Drop the pin for where the ball finished and fill in what the map can tell: the distance left, and whether it is on the green. soft: not confirmed by the GPS yet. */
+function setBall(ll, soft, gps) {
   const r = curRound(), h = curHole(); if (!r || !h || h.done) return;
   const geo = geoOf(holeDef(h)), p = padFor(r, S.ui.hole); if (!geo) return;
-  p.g = ll; p.err = '';
+  p.g = ll; p.err = ''; p.soft = soft ? 1 : 0; p.gps = gps ? 1 : 0; p.gt = Date.now(); delete p.askH;
   const d = SLMap.dist(ll, pinOf(h, geo));
-  if (SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }
+  if (p.lieOwn ? p.lie === 'grn' : SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }          // the lie the golfer tapped is his word: a position a few yards off never changes it
   else { if (p.lie === 'grn') p.lie = 'fwy'; p.d = String(Math.max(1, Math.round(d))); p.gft = 0; }
   guessClub(r, h, p);
-  render();
+  render(); const box = $('#pad-d'); if (box && box === document.activeElement) box.select();          // the cursor was in the box: what is typed next takes the place of this number
+}
+/** The phone goes away while a pin is still being checked. Waiting on would mark the place where it wakes up, so the position it had is taken, and the app says how old it was. */
+function markNow() {
+  const job = S.ui.mark, p = S.ui.pad, h = curHole(); if (!job) return; S.ui.mark = null; if (!p || !h || p.key !== job.key) return; if (!p.soft) { render(); return; }
+  const old = Math.round((Date.now() - (SLMap.gps.fix || { t:Date.now() }).t) / 1000), n = h.shots.length; p.soft = 0; if (job.then) SUB[job.then](); else render(); const saved = h.shots.length > n;
+  say(`${saved ? 'Saved' : 'Marked'} with a GPS position ${old} seconds old. If you had walked since, ${saved ? 'undo the shot' : 'remove the pin'} and mark the ball again.`);
 }
 /** Today's tee for this hole, in this round only: where the drive is measured from. On a par 3 it also sets what the hole plays. */
 function setTee(r, h, geo, ll) {
   h.tg = ll;
   const a = S.ui.aim; if (a && a.on && a.src === 'spot' && !h.shots.length) { a.from = ll; a.pt = null; }
   if (h.shots.length) return 'Tee moved for this round.';
-  if (quickOn(r, h)) { if (h.par !== 3) return 'Tee moved for this round.'; h.ty = Math.round(SLMap.dist(ll, pinOf(h, geo))); return `Tee moved for this round. The hole now plays ${h.ty} yards.`; }
-  if (h.par === 3) { const y = yds(SLMap.dist(ll, pinOf(h, geo))), p = padFor(r, S.ui.hole); p.d0 = y; resuggest(h, p); return `Tee moved for this round. The hole now plays ${y} yards.`; }
-  return 'Tee moved for this round. If the hole plays longer or shorter today, change Hole plays below.';
+  const y = h.par === 3 ? Math.round(SLMap.dist(ll, pinOf(h, geo))) : playsFrom(r, h, geo, ll);
+  if (y) { h.ty = y; if (!quickOn(r, h)) { const p = padFor(r, S.ui.hole); p.d0 = String(y); delete p.d0t; resuggest(h, p); } return `Tee moved for this round. The hole now plays ${y} yards.`; }
+  return quickOn(r, h) ? `Tee moved for this round. The score still counts from ${h.ty || h.yards} yards.` : 'Tee moved for this round. If the hole plays longer or shorter today, change Hole plays below.';
+}
+/** What a par 4 or 5 plays from today's tee: the card's yards, less what the tee moved towards the green. Only when the hole's tee pin stands on the tee this round is played from. */
+function playsFrom(r, h, geo, ll) {
+  const c = courseById(h.cid); if (!c || !(+h.yards > 0) || !SLMap.ok(geo.t)) return 0;
+  const cen = SLMap.centroid(geo.g), was = SLMap.dist(geo.t, cen), y = Math.round(pinYards(c, h.n, was) - (was - SLMap.dist(ll, cen)));
+  return y >= 100 && Math.abs(y - h.yards) <= 150 ? y : 0;
+}
+/** The card's yards of the tee box this hole's pin stands on. The pins of a course fit one of its tees best: a straight line can be shorter than the card, never longer. */
+function pinYards(c, n, was) {
+  const miss = t => c.holes.reduce((s, x, i) => { const g = geoOf(x), y = +t.yards[i] || 0, d = g && SLMap.ok(g.t) ? SLMap.dist(g.t, SLMap.centroid(g.g)) : 0; return d && y ? s + (y >= d - 10 ? Math.abs(y - d) : 3 * (d - y)) : s; }, 0);
+  const ts = c.tees.filter(t => +t.yards[n - 1] > 0).sort((a, b) => miss(a) - miss(b)); if (!ts.length) return 0;
+  const y = +ts[0].yards[n - 1]; if (y >= was - 10) return y; const k = ts.find(t => Math.abs(t.yards[n - 1] - was) <= 10); return k ? +k.yards[n - 1] : 0;          // this one pin may stand on another box than the rest
 }
 const PLAY_H = {
   teeMove: ll => {
@@ -1681,19 +1900,19 @@ const PLAY_H = {
     if (d < 40 || d > 800) { render(); say('The tee has to stay on this hole, off the green.'); return; }
     const note = setTee(r, h, geo, ll); touchRound(S.ui.roundId); render(); say(note);
   },
-  tap: ll => { const r = curRound(), h = curHole(); if (!r || !h || h.done) return; const a = S.ui.aim; if (a && a.on && a.key === `${r.id}:${S.ui.hole}:${h.shots.length}`) { a.pt = ll; render(); } else if (quickOn(r, h)) PLAY_H.ballMove(ll); else setBall(ll); },
-  ballMove: ll => { const r = curRound(), h = curHole(); if (r && h && quickOn(r, h)) { S.ui.meas = { key:`${r.id}:${S.ui.hole}`, ll }; render(); } else setBall(ll); },
+  tap: ll => { const r = curRound(), h = curHole(); if (!r || !h || h.done) return; const a = S.ui.aim; if (a && a.on && a.key === `${r.id}:${S.ui.hole}:${h.shots.length}`) { a.pt = ll; render(); } else if (quickOn(r, h)) PLAY_H.ballMove(ll); else if (S.ui.pad && S.ui.pad.g && S.ui.pad.gps && !S.ui.pad.soft) say('The ball is marked by GPS. To move it, tap its pin and then drag it, or tap Remove pin.'); else { S.ui.mark = null; setBall(ll); } },          // a stray touch does not move it
+  ballMove: ll => { const r = curRound(), h = curHole(); if (r && h && quickOn(r, h)) { S.ui.meas = { key:`${r.id}:${S.ui.hole}`, ll }; render(); } else { const own = S.ui.pad && S.ui.pad.gps; S.ui.mark = null; setBall(ll, 0, own); } },
   aimMove: ll => { if (S.ui.aim) { S.ui.aim.pt = ll; render(); } },
   flagMove: ll => {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo) return;
     if (SLMap.dist(ll, SLMap.centroid(geo.g)) > 45) { render(); say('The flag has to stay on the green.'); return; }
     h.pin = ll;
     if (quickOn(curRound(), h)) { if (h.par === 3 && h.tg) h.ty = Math.round(SLMap.dist(h.tg, ll)); }
-    else if (!h.shots.length && h.par === 3 && h.tg) { const p = padFor(curRound(), S.ui.hole); p.d0 = yds(SLMap.dist(h.tg, ll)); resuggest(h, p); }          // a par 3 with today's tee marked plays tee to flag
+    else if (!h.shots.length && h.par === 3 && h.tg) { const p = padFor(curRound(), S.ui.hole); p.d0 = yds(SLMap.dist(h.tg, ll)); h.ty = +p.d0; resuggest(h, p); }          // a par 3 with today's tee marked plays tee to flag
     touchRound(S.ui.roundId);
-    const p = S.ui.pad; if (p && p.g) setBall(p.g); else render();
+    const p = S.ui.pad; if (p && p.g) setBall(p.g, 0, p.gps); else render();
   },
-  note: t => say(t)
+  note: t => { if (t) say(t); else render(); }
 };
 function editHole() { const ed = S.ui.mapEd, c = ed && courseById(ed.cid); return c && c.holes[ed.n - 1] ? { ed, c, x:c.holes[ed.n - 1] } : null; }
 function editModel() {
@@ -1760,7 +1979,14 @@ function mountMap() {
   const ed = S.ui.view === 'courses' && S.ui.mapEd, gp = !ed && S.ui.view === 'courses' && S.ui.gp, r = curRound();
   const m = ed ? editModel() : gp ? planModel() : (r ? playModel(r, S.ui.hole) : null);
   if (!m) { SLMap.hide(); return; }
+  if (!ed && !gp) { liveMap(); sizePhoto(slot); }          // the numbers first: they take room above the photo
   SLMap.show(slot, m, ed ? EDIT_H : gp ? PLAN_H : PLAY_H); if (!gp) liveMap();
+}
+/** On a phone the photo of the hole being played takes the room that is left between what stands above it and the bar at the bottom: the tee is never hidden behind the bar. */
+function sizePhoto(slot) {
+  const wrap = slot.parentNode, bar = $('#dock'), tabs = $('#tabs'); if (!bar || getComputedStyle(bar).position !== 'fixed') return;
+  const top = wrap.getBoundingClientRect().top + window.scrollY, room = window.innerHeight - tabs.offsetHeight - 96 - top - 6;          // 96: the bar with one row of buttons
+  wrap.style.height = `${Math.round(Math.max(180, Math.min(480, room)))}px`; wrap.style.height = `clamp(180px, calc(100svh - ${Math.round(tabs.offsetHeight + 102 + top)}px), 480px)`;          // svh: the height while Safari's bars show. It stays the same when they fold away, so the page does not move under the thumb. A phone that does not know it keeps the first line
 }
 if (MAPS) SLMap.onGps(() => liveMap());
 const hintSeen = () => { try { return localStorage.getItem('strokeLedger.hint') === '1'; } catch (e) { return true; } };
@@ -1798,7 +2024,7 @@ function measuredClubs() {
         const teeShot = i === 0 && h.par >= 4;
         add(s.c, 'd', d); if (teeShot) add(s.c, 'td', d);
         let tgt = SLMap.ok(s.a) ? s.a : null, atFlag = false;
-        if (!tgt && teeShot && SLMap.ok(plan.ag)) tgt = plan.ag;
+        if (!tgt && teeShot && SLMap.ok(plan.ag) && (r.createdAt || 0) >= (plan.at || 0)) tgt = plan.ag;
         if (!tgt && teeShot && straight) tgt = cen;
         if (!tgt && !teeShot && SLMap.dist(a, pin) <= (k ? (+k.total || +k.carry) : 0) * 1.1 + 10) { tgt = pin; atFlag = true; }
         if (!tgt) return;
@@ -1840,7 +2066,7 @@ function gpsClubCard() {
 function markRow(h, p, n) {
   if (!geoOf(holeDef(h))) return '';
   return `<div class="markrow"><button class="btn flag" type="button" data-act="markBall">Mark ball here</button>${n ? '' : `<button class="btn ghost sm" type="button" data-act="markTee">Mark the tee here</button>${h.tg ? `<button class="btn ghost sm" type="button" data-act="resetTee">Reset the tee</button>` : ''}`}${p.g ? `<button class="btn ghost sm" type="button" data-act="clearBall">Remove pin</button>` : ''}</div>
-    <p class="sub" id="markMsg">${p.g ? (p.lie === 'grn' ? `Pin dropped on the green${p.gft ? `, about ${p.gft} feet from the flag by GPS. Pace it off and type the feet below` : ''}.` : `Pin dropped ${esc(p.d)} yards from the flag. Drag it to adjust, then pick the club and the lie.`) : 'At the ball, tap Mark ball here. Away from the course, tap the photo where the ball finished.'}</p>${n ? '' : `<p class="sub">Tees moved today? Drag the T on the photo, or stand on the tee box and tap Mark the tee here.</p>`}`;
+    <p class="sub" id="markMsg">${p.g ? (p.lie === 'grn' ? `Pin dropped on the green${p.gft ? `, about ${p.gft} feet from the flag by GPS. Pace it off and type the feet below` : ''}.` : `Pin dropped ${esc(p.d)} yards from the flag. To adjust it, tap the pin and then drag it. Then pick the club and the lie.`) : 'At the ball, tap Mark ball here. Away from the course, tap the photo where the ball finished.'}</p>`;
 }
 function courseMapRow(c) {
   if (!MAPS) return '';
@@ -1862,7 +2088,7 @@ function mapGuide() {
   if (!MAPS) return '';
   return `<section class="card"><h2 class="h2">The map</h2>
     <ol class="how"><li><b>Map a hole once.</b> In Courses, open a course and tap Map the holes. Tap the tee box, then tap 6 to 10 points around the edge of the green. Two minutes a hole.</li>
-    <li><b>Read your distance.</b> In a round, the photo shows front, centre and back of the green from where you stand. Drag the flag to today's pin and a fourth number appears. If the tees have moved, drag the T as well. Both changes last for that round only.</li>
+    <li><b>Read your distance.</b> In a round, the photo shows front, centre and back of the green from where you stand. Tap the flag, drag it to today's pin, and a fourth number appears. If the tees have moved, do the same with the T. Both changes last for that round only.</li>
     <li><b>Pick an aim, in a round that does not count for your handicap.</b> Tap Aim to draw your shot pattern for the club. Drag the cross until the rings sit clear of trouble. Inside reach of the green, the app starts you on the spot with the lowest expected score.</li>
     <li><b>Mark each shot.</b> Walk to the ball and tap Mark ball here. The distance left fills in by itself. Pick the club and the lie, then Save shot. On the green, type the feet.</li>
     <li><b>Entering a round afterwards?</b> Tap the photo where each shot finished instead.</li></ol>
@@ -1935,6 +2161,14 @@ async function askPersist() {
   return persistState;
 }
 try { if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(v => { persistState = v ? 'yes' : 'no'; if (!v && STANDALONE) askPersist(); }, () => {}); } catch (e) { /* not offered */ }
+/** The app's own files are put on the phone after its very first opening. Until they are there it does not open on a course without a signal, so the list of rounds says so. */
+async function storedYet() {
+  const sw = navigator.serviceWorker; if (!sw || sw.controller || !window.isSecureContext) return;
+  const say = v => { if (S.ui.storing === v) return; S.ui.storing = v; if (S.ui.view === 'rounds' && !curRound()) calm().then(render); };
+  const soon = setTimeout(() => say(1), 2500), late = setTimeout(() => say(2), 90000);          // on a good signal it is done before anyone would read this; some browsers never do it, and never say so
+  try { await sw.ready; } catch (e) { return; }
+  clearTimeout(soon); clearTimeout(late); say(0);
+}
 function backupFacts() {
   if (!localOnly()) return '';
   const t = backupAt();
@@ -1961,23 +2195,53 @@ function loadMapText(txt) {
 const badText = () => { try { return localStorage.getItem(LS_BAD) || ''; } catch (e) { return ''; } };
 function saveTrouble() {
   let h = '';
-  if (notSaved && !practice) h += `<div class="note maphint bknag" role="alert" id="notSaved"><span><b>Not saved.</b> This device is not keeping the app's data: its storage is full or blocked. What you enter now is lost when the app closes. Save a backup file before you close it.</span><span class="btnrow"><button type="button" class="btn sm" data-act="rescueSave">Save a backup file</button></span><span class="sub" id="rescueMsg"></span></div>`;
+  if (unread && !practice) h += `<div class="note maphint bknag" role="alert" id="unread"><span><b>Your rounds did not load.</b> They are on this device, but it did not hand them over when the app opened. Nothing you enter now is saved.</span><span class="btnrow"><button type="button" class="btn sm flag" data-act="newer">Try again</button><button type="button" class="btn ghost sm" data-act="unreadDrop">Start without them</button></span></div>`;
+  if (S.ui.pracEnd && !practice) h += `<div class="note maphint" id="pracEnd"><span><b>Practice mode has ended,</b> because the app was closed. What you change now is saved.</span><button type="button" class="btn sm" data-act="pracOk">OK</button></div>`;
+  if (notSaved && !practice) h += `<div class="note maphint bknag" role="alert" id="notSaved"><span><b>Not saved.</b> <span class="long">This device is not keeping the app's data: its storage is full or blocked. </span>What you enter now is lost when the app closes.<span class="long"> Save a backup file before you close it.</span></span><span class="btnrow"><button type="button" class="btn sm" data-act="rescueSave">Save a backup file</button></span><span class="sub" id="rescueMsg"></span></div>`;
   if (S.ui.view === 'rounds' && !curRound() && badText()) h += `<div class="note maphint bknag" role="alert" id="badData"><span><b>The data saved on this device could not be read.</b> The app started fresh and kept the unreadable copy. If you have a backup file, load it in Setup.</span><span class="btnrow"><button type="button" class="btn sm" data-act="badSave">Save that copy as a file</button><button type="button" class="btn ghost sm" data-act="badDrop">Throw it away</button></span><span class="sub" id="badMsg"></span></div>`;
   return h;
 }
 
 /* ---------- render and events ---------- */
 const VIEW = { rounds:vRounds, stats:vStats, best:vBest, courses:vCourses, aim:vAim, expect:vExpect, guide:vGuide, setup:vSetup };
+/** Put a freshly drawn screen in place. The box that holds the photo stays where it is and everything around it is replaced: a photo taken out of the page, even
+    for a moment, goes blank and has to be painted again, and that happened at every tap. */
+function swapIn(view, html) {
+  const t = document.createElement('template'); t.innerHTML = html;
+  const was = view.querySelector('#mapSlot'), now = t.content.querySelector('#mapSlot'), path = (n, root) => { const a = []; for (; n && n !== root; n = n.parentNode) a.unshift(n); return a; };
+  const A = was ? path(was, view) : [], B = now ? path(now, t.content) : [];
+  if (!A.length || A.length !== B.length || A.some((x, i) => x.tagName !== B[i].tagName)) { view.replaceChildren(t.content); return; }
+  let at = view, like = t.content;
+  A.forEach((keep, i) => {
+    const me = B[i], kids = [...like.childNodes], k = kids.indexOf(me);
+    const old = [...at.childNodes].filter(c => c !== keep); keep.before(...kids.slice(0, k)); keep.after(...kids.slice(k + 1)); old.forEach(c => c.remove());          // the new first: a page that is short for a moment loses its place
+    [...keep.attributes].forEach(a => { if (!me.hasAttribute(a.name)) keep.removeAttribute(a.name); });
+    [...me.attributes].forEach(a => { if (keep.getAttribute(a.name) !== a.value) keep.setAttribute(a.name, a.value); });
+    at = keep; like = me;
+  });
+}
+/** While the screen is being drawn again. Some browsers tell a change when a box with a half-typed number is taken out of the page: that is dealt with once the new screen stands. */
+let drawing = false; const told = [];
 function render() {
-  const ae = document.activeElement, aid = ae && ae.id, sel = aid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
-  $('#tabs').innerHTML = TABS.map(([v, l]) => `<button class="tab" data-act="go" data-view="${v}" ${S.ui.view === v ? 'aria-current="page"' : ''}>${l}</button>`).join('');
+  if (wait) { due = true; return; } due = false;
+  const outer = !drawing; drawing = true; try { draw(); } finally { if (outer) drawing = false; }
+  if (outer) told.splice(0).forEach(f => f());
+}
+function draw() {
+  const ae = document.activeElement, was = ae && ae.dataset && ae.dataset.act ? { ...ae.dataset } : null, inDock = was && !!ae.closest('#dock'), aid = ae && ae.id, sel = aid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
+  put($('#tabs'), TABS.map(([v, l]) => `<button class="tab" data-act="go" data-view="${v}" ${S.ui.view === v ? 'aria-current="page"' : ''}>${l}</button>`).join(''));
   $('#setupBtn').setAttribute('aria-pressed', S.ui.view === 'setup');
-  $('#baseSel').innerHTML = Object.keys(E.BASES).map(k => opt(k, E.BASES[k], base())).join('');
-  $('#view').innerHTML = saveTrouble() + (practice ? `<div class="pbanner" role="status"><span><b>Practice mode.</b> Nothing you change is being saved.</span><button class="btn sm" data-act="practiceOff">Leave practice mode</button></div>` : '') + VIEW[S.ui.view]();
+  put($('#baseSel'), Object.keys(E.BASES).map(k => opt(k, E.BASES[k], base())).join(''));
+  swapIn($('#view'), saveTrouble() + (practice ? `<div class="pbanner" role="status"><span><b>Practice mode.</b> Nothing you change is being saved.</span><button class="btn sm" data-act="practiceOff">Leave practice mode</button></div>` : '') + VIEW[S.ui.view]());
   syncUi();
   { const app = $('.app'); if (app) app.classList.toggle('focus', (S.ui.view === 'rounds' && !!curRound()) || (S.ui.view === 'courses' && !!(S.ui.mapEd || S.ui.gp))); }
-  mountMap();
+  { const s = $('.strip.two'), c = s && s.querySelector('.cur'); if (c && s.scrollWidth > s.clientWidth + 4) s.scrollLeft = c.offsetLeft - s.offsetLeft - (s.clientWidth - c.offsetWidth) / 2; }          // one row on a low screen: the hole being played is in view
+  mountMap(); watchCard(); keepPlace(); holdScreen();
   if (aid) { const el = document.getElementById(aid); if (el && el !== document.activeElement) { el.focus({ preventScroll:true }); try { if (sel) el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* not a text field */ } } }
+  else if (was && !ae.isConnected) {          // the button that was used has been drawn again: the focus goes to the new one, not back to the top of the page
+    const same = [...document.querySelectorAll(`[data-act="${CSS.escape(was.act)}"]`)].filter(b => !!b.closest('#dock') === inDock), to = same.find(b => ['v', 'i', 'n', 'id'].every(k => (b.dataset[k] || '') === (was[k] || ''))) || (inDock ? $('#dock .btn.flag') || $('#dock button') : same[0]);
+    if (to) to.focus({ preventScroll:true });
+  }
 }
 const curRound = () => S.rounds[S.ui.roundId];
 const curHole = () => { const r = curRound(); return r && r.holes[S.ui.hole]; };
@@ -1987,9 +2251,11 @@ const curCourse = () => courseById(S.ui.courseId) || S.courses.list[0];
 function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confirm = null; S.ui.bkOk = ''; try { if (location.hash.slice(1) !== v) location.hash = v; } catch (e) { /* ignore */ } render(); window.scrollTo(0, 0); }
 const ACT = {
   go: el => go(el.dataset.view),
-  openRound: el => { S.ui.bkOk = ''; S.ui.roundId = el.dataset.id; const r = curRound(); const i = r.holes.findIndex(h => !h.done); S.ui.hole = i < 0 ? 0 : i; S.ui.pad = null; S.ui.editShot = null; render(); window.scrollTo(0, 0); },
+  openRound: el => { const r = S.rounds[el.dataset.id]; if (!r) return; if (!r.example && !isCardRound(r) && !hasPlay(r) && r.date < today() && r.createdAt && ymd(r.createdAt) === r.date) { r.was = r.date; r.date = today(); touchRound(r.id); } S.ui.bkOk = ''; leavePad(); S.ui.roundId = r.id; S.ui.hole = holeToPlay(r); S.ui.editShot = null; render(); window.scrollTo(0, 0); },
+  newer: () => location.reload(), pracOk: () => { S.ui.pracEnd = false; render(); }, unreadDrop: () => { if (!takeOther(readLocal())) { unread = false; saveLocal(); } render(); },
+  awake: el => { try { localStorage.setItem(AWAKE, el.dataset.v); } catch (e) { /* not kept */ } render(); },
   nrLog: el => { S.ui.nr.log = el.dataset.v; setLogPref(el.dataset.v); render(); },
-  logMode: el => { const r = curRound(), h = curHole(); if (!r) return; if (el.dataset.v === 'hole') r.log = 'hole'; else delete r.log; setLogPref(el.dataset.v); S.ui.pad = null; S.ui.meas = null; if (h && h.card && !h.card.s && h.ok == null && el.dataset.v === 'shot') delete h.card; touchRound(r.id); render(); },
+  logMode: el => { const r = curRound(), h = curHole(); if (!r) return; if (el.dataset.v === 'hole') r.log = 'hole'; else delete r.log; setLogPref(el.dataset.v); leavePad(); S.ui.meas = null; if (h && h.card && !h.card.s && h.ok == null && el.dataset.v === 'shot') delete h.card; touchRound(r.id); render(); },
   qT: el => quickEdit((c, h) => { const v = +el.dataset.v; c.t = c.t === v ? 0 : v; if (c.t && !c.c) { c.c = teeGuess(curRound(), h); if (c.c) c.cg = 1; } else if (!c.t && c.cg) { delete c.c; delete c.cg; } }),
   qC: el => quickEdit(c => { const v = el.dataset.v; if (c.c === v && !c.cg) delete c.c; else c.c = v; delete c.cg; }),
   qPen: el => quickEdit(c => { const v = el.dataset.v, all = String(c.pen || ''), n = all.split(v).length - 1; c.pen = all.split(v).join('') + v.repeat((n + 1) % 3); if (!c.pen) delete c.tp; }),
@@ -2003,16 +2269,18 @@ const ACT = {
   qClear: () => { const h = curHole(); if (!h || !h.card) return; delete h.card; delete h.ok; h.done = false; S.ui.confirm = null; touchRound(S.ui.roundId); render(); },
   nrPost: el => { S.ui.nr.post = el.dataset.v === '1'; try { localStorage.setItem(POST_K, el.dataset.v); } catch (e) { /* not kept: asked again next time */ } render(); },
   roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); },
+  dateBack: () => { const r = curRound(); if (!r || !r.was) return; r.date = r.was; delete r.was; touchRound(r.id); render(); },
+  playOn: () => { const r = curRound(); if (!r) return; delete r.over; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); window.scrollTo(0, 0); },
   roundOver: () => { const r = roundOn(); if (r) { r.over = 1; touchRound(r.id); } render(); },
   roundFree: () => { const r = roundOn(); if (r) { r.post = false; S.ui.pad = null; touchRound(r.id); } render(); },
-  closeRound: () => { S.ui.roundId = null; S.ui.confirm = null; render(); window.scrollTo(0, 0); },
+  closeRound: () => { leavePad(); S.ui.roundId = null; S.ui.confirm = null; render(); window.scrollTo(0, 0); },
   hole: el => {
     const r = curRound(), i = +el.dataset.i, from = el.closest('#advNote') ? 'note' : el.closest('#quick') ? 'card' : ''; if (!r || i < 0 || i >= r.holes.length) return;
-    S.ui.hole = i; S.ui.pad = null; S.ui.editShot = null; S.ui.adv = null; S.ui.confirm = null; S.ui.qAll = S.ui.qMore = false; render();
+    leavePad(); S.ui.hole = i; S.ui.editShot = null; S.ui.adv = null; S.ui.confirm = null; S.ui.qAll = S.ui.qMore = false; render();
     if (from === 'card') window.scrollTo(0, 0); else if (from === 'note' && $('#quick')) $('#quick').scrollIntoView({ block:'start' });
   },
   padLie: el => {
-    const p = S.ui.pad; if (!p) return; const was = p.lie; p.lie = el.dataset.v; p.err = '';
+    const p = S.ui.pad; if (!p) return; const was = p.lie; p.lie = el.dataset.v; p.lieOwn = 1; p.err = '';
     guessClub(curRound(), curHole(), p);
     if (p.g && (was === 'grn') !== (p.lie === 'grn')) { const h = curHole(), geo = geoOf(holeDef(h)); p.d = p.lie === 'grn' || !geo ? '' : String(Math.max(1, Math.round(SLMap.dist(p.g, pinOf(h, geo))))); }
     render();
@@ -2026,18 +2294,38 @@ const ACT = {
     const h = curHole(), p = S.ui.pad, k = +el.dataset.v; if (!h || !p || !(k >= 2) || h.done) return;
     if (startPos(h).lie !== 'grn') return;
     const put = p.c || putterId(), leave = p.lie === 'grn' ? pf(p.d) : NaN;
+    if (tooFar(leave, 'grn')) { p.err = tooFar(leave, 'grn'); render(); return; }
     const s = mkShot(h, p); s.c = put; h.shots.push(s);
     for (let i = 1; i < k; i++) h.shots.push(i === 1 && leave > 0 ? Object.assign({ lie:'grn', d:leave, c:put }, p.g ? { g:p.g } : {}) : { lie:'grn', d:null, c:put, u:1 });
     h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render();
   },
+  padFt: el => { const p = S.ui.pad; if (!p) return; byHand(p); p.d = pf(p.d) === +el.dataset.v ? '' : el.dataset.v; p.err = ''; render(); },
+  dkMark: () => ACT.markBall(), dkHoled: () => ACT.holed(), dkPutts: el => ACT.putts(el), dkLie: el => ACT.padLie(el), dkFt: el => ACT.padFt(el),
+  dkSave: () => SUB.addShot(), dkClubs: () => { S.ui.dkClub = !S.ui.dkClub; render(); }, dkClub: el => { S.ui.dkClub = false; ACT.padClub(el); },
+  dkPad: () => { const q = $('form.pad'); if (q) q.scrollIntoView({ block:'start' }); }, dkClear: () => ACT.clearBall(), dkFinish: () => ACT.finishRound(), dkKeep: () => ACT.cancel(),
+  dkNext: () => { const r = curRound(), nx = r ? goOn(r, S.ui.hole) : -1; if (!r) return; if (nx < 0) { ACT.finishRound(); return; } leavePad(); S.ui.hole = nx; S.ui.editShot = null; S.ui.adv = null; S.ui.confirm = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); },
   padMiss: el => { const p = S.ui.pad; if (!p) return; p.m = toggleMiss(p.m, el.dataset.v); render(); },
   padPen: el => { const p = S.ui.pad; if (!p) return; p.p = +el.dataset.v; render(); },
-  holed: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return; h.shots.push(mkShot(h, p)); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
-  reopen: () => { const h = curHole(); if (!h || !h.shots.length) return; const s = popShot(h); h.next = backTo(s); h.done = false; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
+  holed: el => {
+    const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return;
+    if ((pf(p.d) > 0 || p.g) && !(el && el.dataset.sure)) { p.askH = 1; render(); const q = $('#askHoled'); if (q) q.scrollIntoView({ block:'center' }); return; }          // a number is in the box: was it this shot that went in, or the next one?
+    h.shots.push(mkShot(h, p)); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
+  holedNo: () => { const p = S.ui.pad; if (p) delete p.askH; render(); },
+  holedNext: () => { const h = curHole(), p = S.ui.pad, d = p ? pf(p.d) : 0; if (!h || !(d > 0) || p.lie !== 'grn') return; if (tooFar(d, 'grn')) { delete p.askH; p.err = tooFar(d, 'grn'); render(); return; } h.shots.push(mkShot(h, p)); h.shots.push(Object.assign({ lie:'grn', d, c:putterId() }, p.g ? { g:p.g } : {})); h.done = true; delete h.next; S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
+  reopen: () => { const h = curHole(); if (!h || !h.shots.length) return; const s = popShot(h); h.next = backTo(s); h.done = false; giveBack(s, null); S.ui.confirm = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
   rehit: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return; const s = mkShot(h, p); s.p = Math.max(1, s.p || 0); h.shots.push(s); h.next = backTo(s); S.ui.pad = null; touchRound(S.ui.roundId); render(); },
-  undoShot: () => { const h = curHole(); if (!h || !h.shots.length) return; const s = popShot(h); h.next = backTo(s); S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
-  editShot: el => { const i = +el.dataset.i; S.ui.editShot = S.ui.editShot === i ? null : i; render(); },
-  edLie: el => { const t = finishRef(+el.dataset.i); if (!t) return; t.lie = el.dataset.v; touchRound(S.ui.roundId); render(); },
+  undoShot: () => { const h = curHole(); if (!h || !h.shots.length) return; const was = h.done ? null : h.next, s = popShot(h); h.next = backTo(s); giveBack(s, was); S.ui.editShot = null; touchRound(S.ui.roundId); render(); },
+  editShot: el => { const i = +el.dataset.i; S.ui.edNote = null; S.ui.editShot = S.ui.editShot === i ? null : i; render(); },
+  edLie: el => {
+    const i = +el.dataset.i, t = finishRef(i), v = el.dataset.v, h = curHole(); if (!t || t.lie === v) return;
+    if (!t.u && (t.lie === 'grn') !== (v === 'grn')) {          // feet on the green, yards everywhere else
+      const geo = geoOf(holeDef(h)), pin = geo && t.g ? SLMap.dist(t.g, pinOf(h, geo)) : 0, was = `${dist(t.d)} ${t.lie === 'grn' ? 'feet' : 'yards'}`, unit = v === 'grn' ? 'feet' : 'yards';
+      if (pin) t.d = Math.max(1, Math.round(v === 'grn' ? Math.min(LEFT.grn, pin * 3) : pin));
+      S.ui.edNote = { h, i, t: pin ? `It was ${was}. By its pin the ball is ${t.d} ${unit} from the flag.` : `It was ${was}, now ${t.d} ${unit}. Change the number if that is not right.` };          // a number that was typed stays: it may have been in yards all along
+    }
+    t.lie = v; const p = S.ui.pad; if (t === h.next && p) { if (!padWorth(p)) S.ui.pad = null; else if (p.cAuto && !p.own) { p.c = suggestClub(curRound(), h, startPos(h), p.d0, p.after); p.cAuto = !!p.c; } }          // the shot from there: its pad was made for the other lie
+    touchRound(S.ui.roundId); render();
+  },
   edClub: el => { const s = curHole().shots[+el.dataset.i]; s.c = s.c === el.dataset.v ? '' : el.dataset.v; touchRound(S.ui.roundId); render(); },
   edMiss: el => { const s = curHole().shots[+el.dataset.i]; s.m = toggleMiss(s.m, el.dataset.v); touchRound(S.ui.roundId); render(); },
   edPen: el => { const s = curHole().shots[+el.dataset.i]; s.p = +el.dataset.v; touchRound(S.ui.roundId); render(); },
@@ -2061,7 +2349,7 @@ const ACT = {
   editCard: () => { S.ui.editCard = !S.ui.editCard; S.ui.confirm = null; render(); },
   openHole: el => { const n = +el.dataset.n; S.ui.openHole = S.ui.openHole === n ? null : n; render(); },
   addTee: () => { const c = curCourse(); c.tees.push({ name:'Tee ' + (c.tees.length + 1), yards: c.holes.map(() => 0) }); touchCourses(); render(); },
-  delTee: () => { const c = curCourse(); if (c.tees.length > 1) { const t = c.tees.pop(); if (c.defaultTee === t.name) c.defaultTee = c.tees[0].name; touchCourses(); render(); } },
+  delTee: () => { const c = curCourse(); if (c.tees.length > 1) { const t = c.tees.pop(); if (c.defaultTee === t.name) c.defaultTee = c.tees[0].name; S.ui.confirm = null; touchCourses(); render(); } },
   delCourse: () => { const c = curCourse(); S.courses.list = S.courses.list.filter(x => x !== c); S.ui.courseId = null; S.ui.confirm = null; S.ui.editCard = false; touchCourses(); render(); },
   gpOpen: el => { const c = curCourse(); if (!c) return; S.ui.courseId = c.id; S.ui.gp = { cid:c.id, n:+el.dataset.n || 1 }; S.ui.openHole = null; render(); window.scrollTo(0, 0); },
   gpClose: () => { S.ui.gp = null; render(); window.scrollTo(0, 0); },
@@ -2070,7 +2358,7 @@ const ACT = {
   gpBest: () => { const gp = S.ui.gp; if (!gp) return; gp.club = ''; gp.pt = null; gp.saved = 0; render(); },
   gpSave: () => {
     const gp = S.ui.gp, c = gp && courseById(gp.cid), x = gpHoleX(), p = x && !roundOn() && planCalc(c, gp.n); if (!p) return;
-    x.plan.club = p.cur.k.id; x.plan.ag = SLMap.r6(p.pt); x.plan.aim = aimWords(p, p.pt).replace(/^at /, '').replace(/^./, s => s.toUpperCase()); x.plan.avoid = avoidWords(p); gp.saved = 1; touchCourses(); render();
+    x.plan.club = p.cur.k.id; x.plan.ag = SLMap.r6(p.pt); x.plan.at = Date.now(); x.plan.aim = aimWords(p, p.pt).replace(/^at /, '').replace(/^./, s => s.toUpperCase()); x.plan.avoid = avoidWords(p); gp.saved = 1; touchCourses(); render();
   },
   gpClear: () => { const x = gpHoleX(); if (!x) return; x.plan = { club:'', aim:'', avoid:'', notes:x.plan.notes || '' }; S.ui.gp.saved = 0; touchCourses(); render(); },
   planHole: el => { const c = curCourse(), n = +el.dataset.n; S.ui.aimCourse = c.id; S.ui.aimHole = String(n); fillAim(); go('aim'); },
@@ -2096,7 +2384,7 @@ const ACT = {
     if (r === 'saved' || r === 'shared') { S.ui.bkOk = msg.textContent || 'Backup saved.'; render(); }
   },
   nagLater: () => { S.ui.bkLater = true; render(); },
-  finishRound: () => { const r = curRound(); if (r && !r.over && r.date === today() && !practice) { r.over = 1; touchRound(r.id); } S.ui.roundId = null; S.ui.confirm = null; S.ui.bkLater = false; S.ui.bkOk = ''; render(); window.scrollTo(0, 0); },
+  finishRound: () => { const r = curRound(); if (r && !r.over && !r.example && openHoles(r).length && S.ui.confirm !== 'finish') { S.ui.confirm = 'finish'; render(); return; } leavePad(); if (r && !r.over && !r.example && !practice) { r.over = 1; touchRound(r.id); } S.ui.roundId = null; S.ui.confirm = null; S.ui.bkLater = false; S.ui.bkOk = ''; render(); window.scrollTo(0, 0); },
   saveTemplate: () => {
     const msg = $('#tplMsg');
     try {
@@ -2112,7 +2400,7 @@ const ACT = {
     const im = S.ui.imp; if (!im || im.status !== 'ready') return;
     const o = im.out; let n = 0;
     if (o.courses.length) { o.courses.forEach(c => { if (!courseById(c.id)) S.courses.list.push(c); }); touchCourses(); }
-    o.rounds.forEach(r => { if (r.state === 'same' || r.state === 'twin') return; const x = Object.assign({}, r); delete x.state; S.rounds[x.id] = x; touchRound(x.id); n++; });
+    o.rounds.forEach(r => { if (r.state === 'same' || r.state === 'twin') return; const x = Object.assign({}, r, { updatedAt:Date.now() }); delete x.state; S.rounds[x.id] = x; if (!practice) S.dirty.r[x.id] = true; n++; }); saveLocal(); if (!practice) o.rounds.forEach(r => pushRound(r.id));
     S.ui.imp = { status:'done', msg:`Imported ${n} round${n === 1 ? '' : 's'}${o.kind === 'card' ? '' : ' from TheGrint'}${o.courses.length ? ` and added ${o.courses.length} course${o.courses.length > 1 ? 's' : ''}` : ''}. They are in Rounds, Stats and each hole's history in Courses.` };
     render();
   },
@@ -2128,8 +2416,8 @@ const ACT = {
     }
     touchSettings(); render();
   },
-  delClub: el => { const bag = S.settings.bag, i = +el.dataset.i; if (bag.length > 1 && bag[i]) { bag.splice(i, 1); touchSettings(); render(); } },
-  openShot: el => { const r = S.rounds[el.dataset.r]; if (!r) return; S.ui.roundId = r.id; S.ui.hole = Math.max(0, Math.min(r.holes.length - 1, +el.dataset.h || 0)); S.ui.pad = null; S.ui.editShot = null; go('rounds'); },
+  delClub: el => { const bag = S.settings.bag, i = +el.dataset.i; if (bag.length > 1 && bag[i]) { const c = bag.splice(i, 1)[0]; S.settings.gone = Object.assign({}, S.settings.gone, { [c.id]: c.name }); touchSettings(); render(); } },
+  openShot: el => { const r = S.rounds[el.dataset.r]; if (!r) return; leavePad(); S.ui.roundId = r.id; S.ui.hole = Math.max(0, Math.min(r.holes.length - 1, +el.dataset.h || 0)); S.ui.pad = null; S.ui.editShot = null; go('rounds'); },
   copyBackup: async () => {
     const box = $('#backup'), msg = $('#backupMsg');
     if (practice) { msg.textContent = 'Leave practice mode first, so the backup holds your real data.'; return; }
@@ -2139,13 +2427,17 @@ const ACT = {
   restore: () => {
     const msg = () => $('#backupMsg'); let b = null;
     try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }          // checked before anything here is removed
-    Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });
+    unread = false; Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });          // Replace everything: also what could not be read
     S.settings = b.settings; S.courses = b.courses; S.rounds = b.rounds; mergeGeo();
-    S.ui.confirm = null; S.ui.backup = ''; touchSettings(); touchCourses(); Object.keys(S.rounds).forEach(touchRound); if (!practice) markBackedUp(); render(); msg().textContent = 'Restored.';
+    S.ui.confirm = null; S.ui.backup = ''; touchSettings(); touchCourses();
+    // each round keeps the time it was really changed, or an old copy would later win over a newer one
+    if (!practice) { if (cloud) Object.keys(S.rounds).forEach(touchRound); else { Object.keys(S.rounds).forEach(id => { S.dirty.r[id] = true; }); saveLocal(); } markBackedUp(); }
+ render(); msg().textContent = 'Restored.';
   },
   mergeBackup: () => {
     const msg = () => $('#backupMsg'); let b = null;
     try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }
+    if (unread && !practice) { S.ui.confirm = null; render(); msg().textContent = 'Your rounds have not loaded yet, so nothing can be added to them. Tap Try again at the top first.'; return; }
     const o = mergeBackup(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
     S.ui.confirm = null; S.ui.backup = ''; render();
     msg().textContent = `Done: ${n(o.add.length, 'round')} added${o.newer.length ? `, ${o.newer.length} updated` : ''}${o.same + o.keep ? `, ${o.same + o.keep} already here` : ''}${o.courses.length ? `, ${n(o.courses.length, 'course')} added` : ''}${o.bag ? ', and the bag in the file is now yours' : ''}.`;
@@ -2156,6 +2448,8 @@ function fillAim() {
   const tee = c.tees.find(t => t.name === c.defaultTee) || c.tees[0], y = tee ? +tee.yards[n - 1] || 0 : 0;
   if (x.par === 3) { S.ui.aimMode = 'ap'; S.ui.ap.dist = y; S.ui.ap.lie = 'tee'; S.ui.ap.club = ''; } else { S.ui.aimMode = 'tee'; S.ui.tee.len = y; }
 }
+/** A card corrected while a round is on: the same hole in every round that still has holes to play. */
+function inPlay(c, n, f, blank) { const week = ymd(Date.now() - 7 * 864e5); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || (!blank && r.date < week && (r.over || !r.holes.some(h => !h.done)))) return; let ch = false; r.holes.forEach(h => { if (h.cid === c.id && h.n === n && f(h, r)) ch = true; }); if (ch) { leavePad(); touchRound(r.id); } }); }
 const CH = {
   baseline: el => { S.settings.baseline = el.value; touchSettings(); render(); },
   abHole: el => { const a = S.ui.lab.ab, k = el.dataset.k, v = Math.round(pf(el.value)); if (k === 'par' ? (v >= 3 && v <= 5) : (v >= 60 && v <= 700)) a[k] = v; render(); },
@@ -2190,18 +2484,19 @@ const CH = {
     render();
   },
   nr: el => { S.ui.nr[el.dataset.k] = el.value; if (el.dataset.k === 'date') S.ui.nr.auto = ''; render(); },
-  qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } render(); },
-  padD0: () => { const h = curHole(), p = S.ui.pad; if (h && p && h.par === 3 && p.cAuto) { resuggest(h, p); render(); } },
-  edD: el => { const v = pf(el.value), t = finishRef(+el.dataset.i); if (t && v > 0) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
-  edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
+  qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0 && v <= MOST.len) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } render(); if (v > MOST.len) say(`A hole of ${v} yards? Check the number in Hole plays.`); },
+  padD: () => render(),          // the bar at the bottom goes from Mark ball here to Save shot
+  padD0: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || h.shots.length) return; const v = Math.round(pf(p.d0)); if (v > MOST.len) { p.err = `A hole of ${v} yards? Check the number in Hole plays.`; p.d0 = String(startPos(h).d || ''); if (wait) p.slip = 1; render(); return; } delete p.slip; if (v > 0 && +h.yards > 0) { if (v === +h.yards) delete h.ty; else h.ty = v; touchRound(S.ui.roundId); } if (h.par === 3 && p.cAuto) resuggest(h, p); render(); },
+  edD: el => { const i = +el.dataset.i, v = pf(el.value), t = finishRef(i), bad = t && tooFar(v, t.lie); S.ui.edNote = bad ? { h:curHole(), i, t:bad } : null; if (t && v > 0 && !bad) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
+  edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0 && v <= MOST.len) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
   roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; touchRound(r.id); } },
   statCourse: el => { S.ui.statCourse = el.value; render(); },
   cName: el => { const c = curCourse(); c.name = el.value.trim() || c.name; touchCourses(); render(); },
   cDef: el => { curCourse().defaultTee = el.value; touchCourses(); render(); },
-  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = el.value.trim(); if (!nm) return render(); if (c.defaultTee === t.name) c.defaultTee = nm; t.name = nm; touchCourses(); render(); },
-  hPar: el => { const v = Math.round(pf(el.value)); if (v >= 3 && v <= 6) { curCourse().holes[+el.dataset.i].par = v; touchCourses(); } render(); },
+  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = el.value.trim(); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || r.over || isCardRound(r) || !r.holes.some(h => !h.done)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { s.forEach(q => { q.tee = nm; }); touchRound(r.id); } }); render(); },
+  hPar: el => { const v = Math.round(pf(el.value)), c = curCourse(), x = c.holes[+el.dataset.i], was = x.par; if (v >= 3 && v <= 6) { x.par = v; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.par !== was) return false; h.par = v; return true; }); } render(); },
   hHcp: el => { const v = Math.round(pf(el.value)); curCourse().holes[+el.dataset.i].hcp = v > 0 ? v : null; touchCourses(); },
-  hYds: el => { const v = Math.round(pf(el.value)); curCourse().tees[+el.dataset.t].yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); },
+  hYds: el => { const v = Math.round(pf(el.value)), c = curCourse(), t = c.tees[+el.dataset.t], was = +t.yards[+el.dataset.i] || 0; t.yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.shots.length || +h.yards !== was || !r.segs.some(s => s.courseId === c.id && s.tee === t.name)) return false; h.yards = v > 0 ? v : 0; return true; }, !was); },
   gpText: el => { const x = gpHoleX(); if (!x) return; x.plan[el.dataset.k] = el.value; touchCourses(); render(); },
   plan: el => { const x = curCourse().holes[+el.dataset.n - 1]; x.plan[el.dataset.k] = el.value; touchCourses(); if (el.dataset.k === 'club') render(); },
   aimCourse: el => { S.ui.aimCourse = el.value; S.ui.aimHole = ''; render(); },
@@ -2215,7 +2510,7 @@ const CH = {
 const IN = {
   lab1: el => { const o = S.ui.lab.one, k = el.dataset.k; o[k] = +el.value; const out = $('#lab1-' + k + 'v'), box = $('#lab1-out'); if (out) out.textContent = `${o[k]} ${labRange(k === 'd0' ? o.l0 : o.l1).unit}`; if (box) box.innerHTML = lab1Out(); },
   lab3: el => { const a = S.ui.lab.aim, k = el.dataset.k; a[k] = +el.value; const out = $('#lab3-' + k + 'v'), box = $('#lab3-out'); if (out) out.textContent = `${a[k]} yds`; if (box) box.innerHTML = lab3Out(); },
-  padD: el => { if (S.ui.pad) S.ui.pad.d = el.value; }, padD0: el => { if (S.ui.pad) S.ui.pad.d0 = el.value; }, backup: el => { S.ui.backup = el.value; } };
+  padD: el => { const p = S.ui.pad; if (p) { const had = p.soft && p.g; p.d = el.value; p.err = ''; byHand(p); if (had) mountMap(); keepPlace(); } }, padD0: el => { const p = S.ui.pad; if (p) { p.d0 = el.value; p.d0t = 1; p.err = ''; keepPlace(); } }, backup: el => { S.ui.backup = el.value; }, roundNotes: el => { const r = curRound(); if (r) r.notes = el.value; } };
 const SUB = {
   newRound: () => {
     const nr = S.ui.nr, segs = [[nr.c1, nr.t1], [nr.c2, nr.t2]].filter(x => courseById(x[0]));
@@ -2230,10 +2525,14 @@ const SUB = {
     if (persistState !== 'yes' && !practice) askPersist();
   },
   addShot: () => {
-    const h = curHole(), p = S.ui.pad; if (!h || !p || needsYards(h, p)) return;
+    const h = curHole(), p = S.ui.pad; if (!h || !p) return;
+    if (p.soft && S.ui.mark) { S.ui.mark.then = 'addShot'; say('Finishing the GPS reading. The shot saves by itself.'); return; }          // never saved at a position the GPS has not confirmed
+    if (needsYards(h, p)) return;
     const d = pf(p.d);
     if (!(d > 0)) { p.err = `Enter how far the ball has left to the hole, in ${p.lie === 'grn' ? 'feet' : 'yards'}. If it went in, tap Holed it.`; render(); return; }
-    h.shots.push(mkShot(h, p)); h.next = Object.assign({ lie:p.lie, d }, p.g ? { g:p.g } : {}); S.ui.pad = null; S.ui.editShot = null; touchRound(S.ui.roundId); render();
+    if (tooFar(d, p.lie)) { p.err = tooFar(d, p.lie); render(); return; }
+    h.shots.push(mkShot(h, p)); h.next = Object.assign({ lie:p.lie, d }, p.g ? { g:p.g } : {}); S.ui.pad = null; S.ui.editShot = null; S.ui.qAll = S.ui.dkClub = false; touchRound(S.ui.roundId); render();
+    if ($('#mapSlot') && window.scrollY > 150) window.scrollTo(0, 0);          // the next thing needed is the distance, at the top
   },
   addCourse: f => {
     const name = f.querySelector('#ac-name').value.trim(), n = +f.querySelector('#ac-holes').value || 9, tn = f.querySelector('#ac-tee').value.trim() || 'White';
@@ -2249,7 +2548,7 @@ Object.assign(ACT, {
   /** Battery saver: take one position now. The distances show from where you stand for a minute, then go back to the ball. */
   gpsFix: async () => {
     if (!SLMap.gps.want) SLMap.gpsSet(true);
-    const bar = $('#gpsBar'); if (bar) bar.innerHTML = '<span>GPS<b>…</b></span>';
+    put($('#gpsBar'), '<span>GPS<b>…</b></span>');
     const fx = await SLMap.locate(8000); liveMap();
     if (!fx) say(SLMap.gps.err || 'No GPS position yet. Step into the open and try again.');
     tapTick();
@@ -2258,46 +2557,62 @@ Object.assign(ACT, {
     const v = el.dataset.v, g = SLMap.gps;
     if (v === 'me' && g.mode === 'tap') {
       if (!g.want) SLMap.gpsSet(true);
-      if (!SLMap.fresh() || Date.now() - g.fix.t > 5000) { say('Getting your position…'); await SLMap.locate(8000); liveMap(); tapTick(); }
+      if (!SLMap.fresh() || Date.now() - g.fix.t > 5000) { say('Getting your position…'); await SLMap.locate(8000); await calm(); render(); tapTick(); }
       SLMap.view('me'); return;
     }
     if (v === 'me' && !g.want) { SLMap.gpsSet(true); liveMap(); say('Allow location when the phone asks, then tap Me again.'); return; }
     SLMap.view(v);
   },
   markBall: async () => {
-    const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done) return;
+    const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done) return;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
+    const job = S.ui.mark = { key:padFor(r, S.ui.hole).key, then:'' }, cen = SLMap.centroid(geo.g), away = f => SLMap.dist(f.ll, cen), off = f => f.acc * SLMap.YD;
+    const on = () => S.ui.mark === job && curHole() === h && !h.done && !!S.ui.pad && S.ui.pad.key === job.key;          // false once anything was done by hand: a pin placed, a distance typed, the shot saved
     say('Getting your position…');
-    const fx = await SLMap.locate(8000);
-    if (curHole() !== h) return;
-    if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Step into the open and try again, or tap the photo where the ball is.'); return; }
-    const far = SLMap.dist(fx.ll, SLMap.centroid(geo.g));
-    if (far > 900) { say(`GPS puts you ${far > 3000 ? Math.round(far / 1760) + ' miles' : yds(far) + ' yards'} from this green. Tap the photo where the ball finished instead.`); return; }
-    setBall(fx.ll);
-    const old = ageOf(fx);
-    if (old) say(`The newest GPS position is ${old} seconds old. If you have walked since, tap Mark ball here again.`);
-    else if (fx.acc * SLMap.YD > 18) say(`GPS is only good to about ${yds(fx.acc * SLMap.YD)} yards right now. Drag the pin if it looks off.`);
+    // A position a few seconds old shows at once, as a pin still being checked. It is saved only when the GPS has confirmed it, or the app has said how old it is.
+    const was = SLMap.gps.fix, age = was ? Date.now() - was.t : Infinity;
+    if (age >= 1500 && age < 8000 && away(was) <= 900) { setBall(was.ll, true, true); say('Checking the position…'); }
+    const fx = await SLMap.locate(8000); await calm(); if (!on()) return;
+    const far = fx ? away(fx) : 0;
+    if (!fx || far > 900) {
+      if (S.ui.pad.soft) ACT.clearBall();
+      S.ui.mark = null;
+      say(!fx ? SLMap.gps.err || 'No GPS position yet. Step into the open and try again, or tap the photo where the ball is.' : off(fx) > 550 ? 'Your phone is sharing only a rough location. Turn on Precise Location for this app in the phone\'s settings, or tap the photo where the ball is.'
+        : `GPS puts you ${far > 3000 ? Math.round(far / 1760) + ' miles' : yds(far) + ' yards'} from this green. Tap the photo where the ball finished instead.`);
+      return;
+    }
+    if (!S.ui.pad.g || job.then) swapped = performance.now();
+    setBall(fx.ll, false, true); { const m = $('#dockMsg') || $('#markMsg'); if (m) tell(m.textContent); }
+    if (job.then) { const old = ageOf(fx), wide = off(fx) > 18, n = h.shots.length; S.ui.mark = null; SUB[job.then](); if ((old || wide) && h.shots.length > n) say(old ? `Saved with a GPS position ${old} seconds old. If you had walked since, undo the shot and mark the ball again.` : `Saved with a GPS position good to only about ${yds(off(fx))} yards. If that is too rough, undo the shot and mark the ball again.`); return; }          // Save shot was tapped while the pin was still being checked
+    const old = ageOf(fx), poor = off(fx) > 18 ? `GPS is only good to about ${yds(off(fx))} yards right now. If the pin looks off, tap it and then drag it.` : '';
+    if (old || poor) say([old ? `The newest GPS position is ${old} seconds old. If you have walked since, remove the pin and mark again.` : '', poor].filter(Boolean).join(' '));
+    if (off(fx) > 12) {          // the first position after unlocking is often a poor one: take a clearly better one if it comes while nothing else has been done
+      const b = await SLMap.better(fx, 6000); await calm();
+      if (b && on() && away(b) <= 900) { setBall(b.ll, false, true); say(`Pin moved to a better position, good to about ${yds(off(b))} yards.`); }
+    }
+    if (S.ui.mark === job) S.ui.mark = null;
   },
-  clearBall: () => { const p = S.ui.pad; if (!p) return; delete p.g; p.gft = 0; p.d = ''; if (p.after && p.cAuto) { p.c = ''; p.cAuto = p.after = false; } render(); },
+  clearBall: () => { const p = S.ui.pad; if (!p) return; S.ui.mark = null; delete p.g; delete p.gps; delete p.askH; if (!p.lieOwn) { const h = curHole(); p.lie = firstLie(h, startPos(h)); } delete p.lieOwn; p.err = ''; p.gft = p.soft = 0; p.d = ''; if (p.after && p.cAuto) { p.c = ''; p.cAuto = p.after = false; } render(); },
   markTee: async () => {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.shots.length) return;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
-    say('Getting your position…');
-    const fx = await SLMap.locate(8000);
-    if (curHole() !== h) return;
+    say('Getting your position…'); const box = $('#pad-d0'), typed0 = box ? box.value : '';
+    let fx = await SLMap.locate(8000); if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || fx; } await calm();
+    if (curHole() !== h || h.shots.length) return; const now0 = $('#pad-d0'), own = now0 && now0.value !== typed0 ? now0.value : '';
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     if (SLMap.dist(fx.ll, SLMap.centroid(geo.g)) > 900) { say('GPS puts you too far from this hole to be on its tee.'); return; }
-    const note = setTee(curRound(), h, geo, fx.ll), old = ageOf(fx); touchRound(S.ui.roundId); render(); say(old ? `${note} The newest GPS position is ${old} seconds old: if you have walked since, tap it again.` : note);
+    const ty = h.ty; let note = setTee(curRound(), h, geo, fx.ll); const old = ageOf(fx);
+    if (own && S.ui.pad) { S.ui.pad.d0 = own; if (ty) h.ty = ty; else delete h.ty; CH.padD0(); note = 'Tee marked for this round. The yards you typed stay.'; } touchRound(S.ui.roundId); render(); say([note, old ? `The newest GPS position is ${old} seconds old: if you have walked since, tap it again.` : '', fx.acc * SLMap.YD > 12 ? `GPS is only good to about ${yds(fx.acc * SLMap.YD)} yards right now: check Hole plays.` : ''].filter(Boolean).join(' '));
   },
   resetTee: () => {
     const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || !h.tg) return;
     delete h.tg; delete h.ty;
     const a = S.ui.aim; if (a && a.on && a.src === 'spot' && !h.shots.length) { a.from = teeOf(h, geo); a.pt = null; }
-    if (!quickOn(r, h) && !h.shots.length && h.par === 3) { const p = padFor(r, S.ui.hole); p.d0 = String(startPos(h).d || ''); resuggest(h, p); }
+    if (!quickOn(r, h) && !h.shots.length) { const p = padFor(r, S.ui.hole); p.d0 = String(startPos(h).d || ''); delete p.d0t; resuggest(h, p); }
     touchRound(S.ui.roundId); render();
   },
   aimToggle: () => {
-    const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done || liveRound(r)) return;
+    const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done || hush(r)) return;
     const key = `${r.id}:${S.ui.hole}:${h.shots.length}`, a = S.ui.aim;
     if (a && a.on && a.key === key) { S.ui.aim = null; render(); return; }
     const fx = SLMap.fresh(), near = fx && SLMap.dist(fx.ll, SLMap.centroid(geo.g)) < 900, from = near ? fx.ll : spotOf(h, geo);
@@ -2307,7 +2622,7 @@ Object.assign(ACT, {
   aimBest: () => { if (S.ui.aim) { S.ui.aim.pt = null; render(); } },
   aimSave: el => {
     const r = curRound(), h = curHole(), x = h && holeDef(h), geo = geoOf(x), a = geo && aimState(r, S.ui.hole, geo); if (!a) return;
-    x.plan.club = a.club.id; x.plan.ag = a.pt; if (!x.plan.aim) x.plan.aim = 'Aim point saved on the map';
+    x.plan.club = a.club.id; x.plan.ag = a.pt; x.plan.at = Date.now(); if (!x.plan.aim) x.plan.aim = 'Aim point saved on the map';
     touchCourses(); el.textContent = 'Saved to the plan'; el.disabled = true;
   },
   mapEd: el => {
@@ -2329,7 +2644,7 @@ Object.assign(ACT, {
     const e = editHole(); if (!e) return; const n0 = e.ed.n;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
     say('Getting your position…');
-    const fx = await SLMap.locate(8000);
+    const fx = await SLMap.locate(8000); await calm();
     if (S.ui.mapEd !== e.ed || e.ed.n !== n0) return;
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     const old = ageOf(fx);
@@ -2353,7 +2668,7 @@ Object.assign(ACT, {
     const m = measuredClubs()[el.dataset.c], k = club(el.dataset.c); if (!m || !k || m.nFull < GPS_MIN.d) return;
     const ratio = +k.total > 0 && +k.carry > 0 ? +k.carry / +k.total : 0.94;
     k.total = Math.round(m.typ); k.carry = Math.round(m.typ * ratio);
-    if (m.nLat >= GPS_MIN.side && Math.abs(m.bias) > 2 * m.sd / Math.sqrt(m.nLat)) k.side = Math.round(m.bias);          // only a side the numbers show clearly
+    if (m.nLat >= GPS_MIN.side) k.side = Math.abs(m.bias) > 2 * m.sd / Math.sqrt(m.nLat) ? Math.round(m.bias) : 0;          // a side only when the numbers show it clearly; with that many shots and no clear side there is none
     if (m.nLat >= GPS_MIN.pat) k.lat = Math.max(2, Math.round(+k.side ? m.sd : m.lat));          // with a usual miss in the bag the ± is the spread around it, not around the aim
     if (m.nDep >= GPS_MIN.pat) k.depth = Math.max(2, Math.round(m.dep));
     S.settings.bagEstimated = false; touchSettings(); render();
@@ -2370,8 +2685,14 @@ Object.assign(CH, {
   }
 });
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && !el.disabled && ACT[el.dataset.act]) ACT[el.dataset.act](el, e); });
-document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el, e); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (!el || !CH[el.dataset.ch]) return;
+  if (el.tagName === 'SELECT') finger = false;          // its list took the end of the press with it: nothing is on its way
+  if (drawing) { told.push(() => CH[el.dataset.ch](el, e)); return; }
+  wait = finger; try { CH[el.dataset.ch](el, e); } finally { wait = false; } });
+document.addEventListener('focusin', e => { const b = e.target; if (drawing) return;          // the app put the cursor back itself: what is typed next goes on where it was
+  if (b.matches && b.matches('#pad-d,#pad-d0,#ed-d,#ed-d0,#q-yds') && b.value) setTimeout(() => { if (document.activeElement === b) try { b.setSelectionRange(0, b.value.length); } catch (x) { /* not a text field */ } }, 0); });
 document.addEventListener('input', e => { const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el, e); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pad-d') { e.preventDefault(); SUB.addShot(); } });          // the change of the number redraws the form in the middle of being sent
 document.addEventListener('submit', e => { e.preventDefault(); const f = e.target.closest('[data-sub]'); if (f && SUB[f.dataset.sub]) SUB[f.dataset.sub](f); });
 document.addEventListener('pointermove', e => {
   const box = e.target.closest && e.target.closest('#teeBox'), tip = $('#teeTip'); if (!tip) return;
@@ -2382,13 +2703,17 @@ document.addEventListener('pointermove', e => {
   tip.hidden = false;
   tip.innerHTML = `<b>Aim ${a === 0 ? 'centre' : Math.abs(a) + (a < 0 ? ' left' : ' right')}</b><br>` + lastTee.map(r => { const c = r.plan.curve.find(x => x.a === a); return c ? `${esc(r.c.name)} ${c.v.toFixed(2)}` : ''; }).filter(Boolean).join('<br>');
 });
-{ let lastW = window.innerWidth; window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; later('rz', () => { if (S.ui.view === 'stats' || S.ui.view === 'aim' || S.ui.view === 'guide') render(); }, 200); }); }
-window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue)) render(); });
+{ let lastW = window.innerWidth; window.addEventListener('resize', () => { const slot = $('#mapSlot'); if (slot && curRound() && S.ui.view === 'rounds') sizePhoto(slot); if (window.innerWidth === lastW) return; lastW = window.innerWidth; later('rz', () => { if (S.ui.view === 'stats' || S.ui.view === 'aim' || S.ui.view === 'guide') render(); }, 200); }); }
+window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue)) calm().then(render); });
 document.addEventListener('visibilitychange', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { markNow(); keepPlace(); } holdScreen(); }); window.addEventListener('pagehide', keepPlace);
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== S.ui.view) { S.ui.view = v; S.ui.confirm = null; render(); } });
 
-loadLocal();
+loadLocal(); takePlace();
+try { if (localStorage.getItem(PRAC)) { localStorage.removeItem(PRAC); S.ui.pracEnd = true; } } catch (e) { /* no storage */ }
 { const v = location.hash.slice(1); if (VIEWS.includes(v)) S.ui.view = v; }
 render();
+if (MAPS) setTimeout(() => SLMap.lib().catch(() => {}), 0);          // the first screen is up: now the map library, so that it is there when a round is opened
+storedYet();
 initCloud();
 })();

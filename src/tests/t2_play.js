@@ -107,7 +107,7 @@ const near = (a, b, tol) => Math.abs(a - b) <= tol;
   // undo back to the fairway keeps the pin
   await p.click('button[data-act=reopen]'); await p.click('button[data-act=undoShot]'); await p.click('button[data-act=undoShot]');
   d = await t.data(); h = Object.values(d.rounds).find(r => !r.example).holes[0];
-  t.ok(h.shots.length === 1 && h.next.lie === 'fwy' && h.next.d === 140 && near(h.next.g[0], ball1[0], 1e-5), 'undo returns the ball to the marked fairway spot', h.next);
+  const toFlag = Math.round(await p.evaluate(([a, b]) => SLMap.dist(a, b), [h.next.g, h.pin])); t.ok(h.shots.length === 1 && h.next.lie === 'fwy' && Math.abs(h.next.d - toFlag) <= 1 && near(h.next.g[0], ball1[0], 1e-5), 'undo returns the ball to the marked fairway spot, with the distance to the flag as it stands now', [h.next, toFlag]);
   await p.click('button[data-act=undoShot]');
   d = await t.data(); h = Object.values(d.rounds).find(r => !r.example).holes[0];
   t.ok(h.shots.length === 0 && h.next.lie === 'tee' && !h.next.g, 'undoing the drive returns to the tee');

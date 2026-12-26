@@ -121,7 +121,7 @@ function takeOther(txt) {
   if (!txt || txt === lastText) return false;
   let j = null; try { j = JSON.parse(txt); } catch (e) { return false; }
   if (!j || typeof j !== 'object') return false;
-  if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds, pads:JSON.parse(practice).pads }); lastText = txt; return false; }
+  if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds, pads:JSON.parse(practice).pads }); lastText = txt; unread = false; return false; }
   try { takeState(j); } catch (e) { return false; }
   lastText = txt; unread = false;
   if (S.ui.roundId && !S.rounds[S.ui.roundId]) S.ui.roundId = null;
@@ -131,8 +131,14 @@ function takeOther(txt) {
 function wake() {
   if (document.hidden) return;
   let txt = null; try { txt = localStorage.getItem(LS); } catch (e) { /* no storage */ }
-  const other = takeOther(txt), newDay = S.ui.view === 'rounds' && !curRound() && !!S.ui.nr.auto && S.ui.nr.auto !== today();
-  if (other || newDay) render();
+  const other = takeOther(txt), newDay = S.ui.view === 'rounds' && !curRound() && !!S.ui.nr.auto && S.ui.nr.auto !== today(), moved = playedToday(curRound());
+  if (other || newDay || moved) render();
+}
+/** A round set up on an earlier day with nothing logged in it is played today: it takes today's date, however it came on the screen, unless the golfer has said when it was played.
+    With its old date it would not be known as the round being played, and would give advice while it counts. */
+function playedToday(r) {
+  if (!r || r.example || isCardRound(r) || hasPlay(r) || r.dated || !(r.date < today()) || !r.createdAt || (ymd(r.createdAt) !== r.date && !r.was)) return false;
+  r.was = r.was || r.date; r.date = today(); touchRound(r.id); return true;
 }
 
 /* ---------- where you were: a phone often throws the app out of memory between two shots ---------- */
@@ -142,11 +148,14 @@ const padWorth = p => !!(p && ((!p.soft && (p.g || p.d)) || p.m || p.p || p.own 
 /** The golfer goes on by hand: the GPS is not waited for any more, and a pin it has not confirmed goes. */
 const byHand = p => { S.ui.mark = null; if (p.soft) { delete p.g; delete p.gps; p.gft = p.soft = 0; } };
 /** Leave this hole's shot pad. What is half filled in is kept, and is there again when the golfer comes back to the hole. */
-function leavePad() { const p = S.ui.pad; if (p) { if (p.soft) p.d = ''; byHand(p); } if (padWorth(p)) S.ui.pads[p.key] = p; S.ui.pad = null; S.ui.dkClub = false; }
+function leavePad() { if (S.ui.mark && S.ui.mark.then) { const i = S.ui.hole, t = markNow(); if (t) S.ui.late = `Hole ${i + 1}: ${t.charAt(0).toLowerCase() + t.slice(1)}`; }          // Save shot was tapped and the app said it would save by itself
+  const p = S.ui.pad; if (p) { if (p.soft) p.d = ''; byHand(p); } if (padWorth(p)) S.ui.pads[p.key] = p; S.ui.pad = null; S.ui.dkClub = false; }
+/** The round counts, or is being played again: what was half entered stays, a club the app picked by itself does not. */
+const noTips = r => Object.values(S.ui.pads).concat(S.ui.pad || []).forEach(p => { if (p.cAuto && !p.own && p.key.startsWith(r.id + ':')) { p.c = ''; p.cAuto = p.after = false; } });
 /** Write down the round, the hole and what is half filled in, so that the app opens again where it was. */
 function keepPlace() {
   if (practice) return;
-  const r = curRound(), on = !!r && !r.example && !isCardRound(r) && (r.date === today() || !Object.values(S.rounds).some(q => q.date === today() && !q.example && !isCardRound(q) && !q.over && q.holes.some(h => !h.done))); if (on) S.ui.last = { r:r.id, h:S.ui.hole };          // a look at an old round does not take the place of the one being played
+  const r = curRound(), toPlay = q => !!q && !q.over && q.holes.some(h => !h.done), was = S.ui.last && S.rounds[S.ui.last.r], on = !!r && !r.example && !isCardRound(r) && (r === was || toPlay(r) || !toPlay(was)) && (r.date === today() || !Object.values(S.rounds).some(q => q.date === today() && !q.example && !isCardRound(q) && !q.over && q.holes.some(h => !h.done))); if (on) S.ui.last = { r:r.id, h:S.ui.hole };          // a look at an old round does not take the place of the one being played
   const l = S.ui.last, q = l && S.rounds[l.r]; let t = '';
   if (q && !q.over) {
     const pads = {}, mine = k => k.startsWith(l.r + ':'); Object.keys(S.ui.pads).filter(mine).forEach(k => { pads[k] = S.ui.pads[k]; }); if (padWorth(S.ui.pad) && mine(S.ui.pad.key)) pads[S.ui.pad.key] = S.ui.pad;
@@ -176,7 +185,7 @@ function holeToPlay(r) {
   return r.over || r.date !== today() ? 0 : s;
 }
 /** No club and no aim before the shot: in a round that counts while it is on, and in any older round looked at meanwhile. */
-const hush = r => liveRound(r) || (!!r && !practice && r.date !== today() && !!roundOn());
+const hush = r => liveRound(r) || (!!r && !practice && (r.date !== today() || !!r.over) && !!roundOn());
 /** The round being played, one tap away at the top of the list. */
 function resumeCard() {
   const open = q => !!q && !q.example && !isCardRound(q) && !q.over && (q.holes || []).some(h => !h.done), l = S.ui.last, was = l && S.rounds[l.r];
@@ -409,7 +418,7 @@ function vRoundList() {
     const a = E.analyzeRound(r, base(), opts());
     return `<button class="rcard" data-act="openRound" data-id="${esc(r.id)}">
       <span class="rc-date">${dateLabel(r.date)}</span>
-      <span class="rc-name">${esc(roundName(r))}${r.example ? ' <em class="tag">Example</em>' : ''}${isCardRound(r) ? ` <em class="tag alt">${r.src === 'card' ? 'Scorecard' : 'TheGrint'}</em>` : ''}${r.post === false && !r.example && !isCardRound(r) ? ' <em class="tag alt">Not for handicap</em>' : ''}<small>${a.done ? `${toPar(a.score - a.par)} through ${a.done} hole${a.done > 1 ? 's' : ''}` : 'Not started'}</small></span>
+      <span class="rc-name">${esc(roundName(r))}${r.example ? ' <em class="tag">Example</em>' : ''}${isCardRound(r) ? ` <em class="tag alt">${r.src === 'card' ? 'Scorecard' : 'TheGrint'}</em>` : ''}${r.post === false && !r.example && !isCardRound(r) ? ' <em class="tag alt">Not for handicap</em>' : ''}<small>${a.done ? `${toPar(a.score - a.par)} through ${a.done} hole${a.done > 1 ? 's' : ''}` : hasPlay(r) ? 'No hole finished yet' : 'Not started'}</small></span>
       <span class="rc-score num">${a.done ? a.score : '–'}</span>${sgChip(a.done && a.all.n ? a.all.sg : null)}</button>`;
   }).join('') + `</div><p class="sub">The chip on each round is total strokes gained against the ${esc(E.BASES[base()])} benchmark.</p>`;
   return h;
@@ -493,13 +502,15 @@ function onward(r, hi) {
   return `${nx < 0 || hi === r.holes.length - 1 ? `<button class="btn ${nx < 0 ? 'flag' : 'ghost'}" type="button" data-act="finishRound">${r.over ? 'Close the round' : 'Finish round'}</button>` : ''}${nx < 0 ? '' : `<button class="btn flag" type="button" data-act="hole" data-i="${nx}">${nx === hi + 1 ? 'Next hole' : `Hole ${nx + 1}`} ›</button>`}`;
 }
 /** The shot has been played (its ball is marked, or where it finished is tapped): in a round that counts the club is now a note about the past, so the app may guess it. */
-function guessClub(r, h, p) { if (!p.c && !p.own && liveRound(r)) { p.c = suggestClub(r, h, startPos(h), p.d0, true); p.cAuto = p.after = !!p.c; } }
+/** The ball is marked where this shot starts from: it has not been played yet, and a club would be advice. */
+const notYet = (h, p) => { const geo = p.g && geoOf(holeDef(h)); if (!geo) return false; const st = startPos(h), a = spotOf(h, geo), lim = Math.min(20, 0.3 * st.d); return (!!a && SLMap.dist(p.g, a) < (h.shots.length ? lim : 60)) || Math.abs(SLMap.dist(p.g, pinOf(h, geo)) - st.d) < lim; };
+function guessClub(r, h, p) { if (!p.c && !p.own && liveRound(r) && !notYet(h, p)) { p.c = suggestClub(r, h, startPos(h), p.d0, true); p.cAuto = p.after = !!p.c; } }
 /** A par 3 whose yardage changed (tee or flag moved): pick the club again, unless the golfer already chose one. */
 function resuggest(h, p) { if (p && p.cAuto && !p.after && !h.shots.length) { p.c = suggestClub(curRound(), h, startPos(h), p.d0); p.cAuto = !!p.c; } }
 /** Where the aim was, if the aim tool is on for this shot: kept with the shot so the GPS can later measure how far off line it finished. */
 function aimNow(h) { const r = curRound(); if (hush(r)) return null; const geo = h && geoOf(holeDef(h)); if (!r || !geo || curHole() !== h) return null; const a = aimState(r, S.ui.hole, geo); return a && SLMap.ok(a.pt) ? SLMap.r6(a.pt) : null; }
 function mkShot(h, p) {
-  S.ui.confirm = null; { const r = curRound(); if (r && r.over && r.date === today()) delete r.over; }          // a shot is entered: the round goes on
+  S.ui.confirm = null; { const r = curRound(); if (r && r.over && r.date === today()) { delete r.over; if (liveRound(r)) { const c = p.c; noTips(r); p.c = c; } } }          // a shot is entered: the round goes on
   const st = startPos(h), d0 = h.shots.length ? st.d : (pf(p.d0) > 0 ? pf(p.d0) : st.d);
   const s = { lie:st.lie, d:d0, c:p.c || '' };
   const g0 = h.shots.length ? st.g : h.tg; if (g0) s.g = g0;
@@ -675,7 +686,7 @@ function quickEdit(f) {
   if (!c.s && c.p == null && !c.t && !c.pen && !c.fp && !c.c && h.ok == null) delete h.card;
   h.done = !!(h.card && h.card.s > 0);
   const top = () => { const q = $('#quick'); return q ? q.getBoundingClientRect().top : null; }, y0 = top();
-  S.ui.confirm = null; if (r.over && r.date === today() && openHoles(r).length) delete r.over; touchRound(r.id);
+  S.ui.confirm = null; if (r.over && !had && r.date === today() && openHoles(r).length) { delete r.over; noTips(r); } touchRound(r.id);
   if (!was && quickFull(h) && !quickWrong(h) && nextOpen(r, hi) >= 0) { S.ui.hole = nextOpen(r, hi); S.ui.adv = { id:r.id, i:hi }; S.ui.pad = null; S.ui.qAll = S.ui.qMore = false; render(); window.scrollTo(0, 0); }
   else { render(); const y1 = top(); if (y0 != null && y1 != null && Math.abs(y1 - y0) > 0.5) window.scrollBy(0, y1 - y0);
     const q = !had && h.done && h.ok == null && $('#quick [data-act=qOk]'), over = q ? q.getBoundingClientRect().bottom + 10 - $('#tabs').getBoundingClientRect().top : 0; if (over > 0 && getComputedStyle($('#tabs')).position === 'fixed') window.scrollBy(0, over); }          // the round's header grows a line once a score is in: the buttons stay under the thumb. On the smallest phone the one question left then comes out from behind the tabs
@@ -1680,7 +1691,7 @@ function backupPlan(b) {
     const m = S.rounds[r.id], t = m ? null : twinOf(r);
     if (t && isCardRound(t) && !isCardRound(r)) { o.add.push(r); o.swap.push(t.id); }          // the same round with its shots says more than its scorecard: it takes its place
     else if (t && onDay(o.here, r.date) >= fin(r)) o.same++;
-    else if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0)) o.newer.push(r); else o.keep++;
+    else if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0) && fin(r) >= fin(m)) o.newer.push(r); else o.keep++;
   });
   o.swap = o.swap.filter((id, i) => o.swap.indexOf(id) === i && onDay(o.add.filter(r => !isCardRound(r)), S.rounds[id].date) >= fin(S.rounds[id]));          // never a hole less: a scorecard goes only when what takes its place has all its holes
   return o;
@@ -1854,6 +1865,8 @@ function liveMap() {
   const cell = (l, v, cls) => `<span class="${cls || ''}"><i>${l}</i><b class="num">${v == null ? '–' : yds(v)}</b></span>`;
   fill(`<div class="nums">${d.inside ? `<span class="on"><b>On the green</b></span>` : cell('Front', d.f) + cell('Centre', d.c, 'c') + cell('Back', d.b)}${h.pin && !d.inside ? cell('Flag', SLMap.dist(from, pinOf(h, geo)), 'fl') : ''}</div><em>${src}</em>`);
 }
+/** The newest position, when the GPS did not get clearly better while it was waited for. */
+const newest = fx => { const f = SLMap.gps.fix; return f && f.t > fx.t && f.acc <= fx.acc * 1.5 ? f : fx; };
 const ageOf = fx => { const s = Math.round((Date.now() - fx.t) / 1000); return s >= 4 ? s : 0; };          // seconds, or 0 for a position that is as good as now
 /** Battery saver: one position shows for a minute. The distances say how old it is, so a walk in between is not mistaken for standing still. */
 function tapTick() { clearInterval(timers.fix); timers.fix = setInterval(() => { if (SLMap.gps.mode !== 'tap' || !SLMap.fresh()) clearInterval(timers.fix); liveMap(); }, 5000); }
@@ -1861,7 +1874,7 @@ function tapTick() { clearInterval(timers.fix); timers.fix = setInterval(() => {
 function setBall(ll, soft, gps) {
   const r = curRound(), h = curHole(); if (!r || !h || h.done) return;
   const geo = geoOf(holeDef(h)), p = padFor(r, S.ui.hole); if (!geo) return;
-  p.g = ll; p.err = ''; p.soft = soft ? 1 : 0; p.gps = gps ? 1 : 0; p.gt = Date.now(); delete p.askH;
+  p.g = ll; p.err = ''; p.soft = soft ? 1 : 0; p.gps = gps ? 1 : 0; p.gt = Date.now(); if (!gps) delete p.askH;
   const d = SLMap.dist(ll, pinOf(h, geo));
   if (p.lieOwn ? p.lie === 'grn' : SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }          // the lie the golfer tapped is his word: a position a few yards off never changes it
   else { if (p.lie === 'grn') p.lie = 'fwy'; p.d = String(Math.max(1, Math.round(d))); p.gft = 0; }
@@ -1872,13 +1885,13 @@ function setBall(ll, soft, gps) {
 function markNow() {
   const job = S.ui.mark, p = S.ui.pad, h = curHole(); if (!job) return; S.ui.mark = null; if (!p || !h || p.key !== job.key) return; if (!p.soft) { render(); return; }
   const old = Math.round((Date.now() - (SLMap.gps.fix || { t:Date.now() }).t) / 1000), n = h.shots.length; p.soft = 0; if (job.then) SUB[job.then](); else render(); const saved = h.shots.length > n;
-  say(`${saved ? 'Saved' : 'Marked'} with a GPS position ${old} seconds old. If you had walked since, ${saved ? 'undo the shot' : 'remove the pin'} and mark the ball again.`);
+  const t = `${saved ? 'Saved' : 'Marked'} with a GPS position ${old} seconds old. If you had walked since, ${saved ? 'undo the shot' : 'remove the pin'} and mark the ball again.`; say(t); return t;
 }
 /** Today's tee for this hole, in this round only: where the drive is measured from. On a par 3 it also sets what the hole plays. */
 function setTee(r, h, geo, ll) {
   h.tg = ll;
   const a = S.ui.aim; if (a && a.on && a.src === 'spot' && !h.shots.length) { a.from = ll; a.pt = null; }
-  if (h.shots.length) return 'Tee moved for this round.';
+  if (h.shots.length) return `Tee moved for this round. Shot 1 still counts from ${dist(h.shots[0].d)} yards: to change that, tap it in the list.`;
   const y = h.par === 3 ? Math.round(SLMap.dist(ll, pinOf(h, geo))) : playsFrom(r, h, geo, ll);
   if (y) { h.ty = y; if (!quickOn(r, h)) { const p = padFor(r, S.ui.hole); p.d0 = String(y); delete p.d0t; resuggest(h, p); } return `Tee moved for this round. The hole now plays ${y} yards.`; }
   return quickOn(r, h) ? `Tee moved for this round. The score still counts from ${h.ty || h.yards} yards.` : 'Tee moved for this round. If the hole plays longer or shorter today, change Hole plays below.';
@@ -1908,7 +1921,8 @@ const PLAY_H = {
   flagMove: ll => {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo) return;
     if (SLMap.dist(ll, SLMap.centroid(geo.g)) > 45) { render(); say('The flag has to stay on the green.'); return; }
-    h.pin = ll;
+    const x = !h.done && h.shots.length ? h.next : null, own = x && x.lie !== 'grn' && SLMap.ok(x.g) && Math.round(SLMap.dist(x.g, pinOf(h, geo))) === +x.d; h.pin = ll;
+    if (own) { x.d = Math.max(1, Math.round(SLMap.dist(x.g, ll))); const p = S.ui.pad; if (p && p.cAuto && !p.own) { p.c = suggestClub(curRound(), h, startPos(h), p.d0, p.after); p.cAuto = !!p.c; } }          // the ball was measured to the old flag: it is measured again. A number that was typed stays
     if (quickOn(curRound(), h)) { if (h.par === 3 && h.tg) h.ty = Math.round(SLMap.dist(h.tg, ll)); }
     else if (!h.shots.length && h.par === 3 && h.tg) { const p = padFor(curRound(), S.ui.hole); p.d0 = yds(SLMap.dist(h.tg, ll)); h.ty = +p.d0; resuggest(h, p); }          // a par 3 with today's tee marked plays tee to flag
     touchRound(S.ui.roundId);
@@ -2143,9 +2157,10 @@ function backupNag() {
     : 'No backup file has been saved from this device yet, so your rounds exist only here.';
   return `<div class="note maphint bknag" id="bkNag"><span><b>Save a backup.</b> ${what}</span><span class="btnrow"><button type="button" class="btn sm" data-act="nagBackup">Save a backup file</button><button type="button" class="btn ghost sm" data-act="nagLater">Not now</button></span><span class="sub" id="nagMsg"></span></div>`;
 }
+const NOT_YET = 'Your rounds have not loaded, so a backup would not hold them. Tap Try again at the top first.';
 /** Save the backup file. On an iPhone this opens the share sheet: Save to Files or AirDrop puts the copy somewhere safe. */
 async function doBackup(msg) {
-  if (practice) { msg.textContent = 'Leave practice mode first, so the backup holds your real data.'; return ''; }
+  if (practice || unread) { msg.textContent = practice ? 'Leave practice mode first, so the backup holds your real data.' : NOT_YET; return ''; }
   try {
     const r = await saveFile(`Stroke Ledger backup ${today()}.json`, backupText(), 'application/json');
     if (r === 'saved' || r === 'shared') { markBackedUp(); askPersist(); }
@@ -2196,8 +2211,9 @@ function loadMapText(txt) {
 /* ---------- when the device does not keep the data ---------- */
 const badText = () => { try { return localStorage.getItem(LS_BAD) || ''; } catch (e) { return ''; } };
 function saveTrouble() {
+  if (S.ui.late) { const t = S.ui.late; S.ui.late = ''; return `<p class="note" id="lateNote" role="status">${esc(t)}</p>` + saveTrouble(); }
   let h = '';
-  if (unread && !practice) h += `<div class="note maphint bknag" role="alert" id="unread"><span><b>Your rounds did not load.</b> They are on this device, but it did not hand them over when the app opened. Nothing you enter now is saved.</span><span class="btnrow"><button type="button" class="btn sm flag" data-act="newer">Try again</button><button type="button" class="btn ghost sm" data-act="unreadDrop">Start without them</button></span></div>`;
+  if (unread && !practice) h += `<div class="note maphint bknag" role="alert" id="unread"><span><b>Your rounds did not load.</b> They are on this device, but it did not hand them over when the app opened. Nothing you enter now is saved. Start without them clears them from this device for good.</span><span class="btnrow"><button type="button" class="btn sm flag" data-act="newer">Try again</button><button type="button" class="btn ghost sm" data-act="unreadDrop">Start without them</button></span></div>`;
   if (S.ui.pracEnd && !practice) h += `<div class="note maphint" id="pracEnd"><span><b>Practice mode has ended,</b> because the app was closed. What you change now is saved.</span><button type="button" class="btn sm" data-act="pracOk">OK</button></div>`;
   if (notSaved && !practice) h += `<div class="note maphint bknag" role="alert" id="notSaved"><span><b>Not saved.</b> <span class="long">This device is not keeping the app's data: its storage is full or blocked. </span>What you enter now is lost when the app closes.<span class="long"> Save a backup file before you close it.</span></span><span class="btnrow"><button type="button" class="btn sm" data-act="rescueSave">Save a backup file</button></span><span class="sub" id="rescueMsg"></span></div>`;
   if (S.ui.view === 'rounds' && !curRound() && badText()) h += `<div class="note maphint bknag" role="alert" id="badData"><span><b>The data saved on this device could not be read.</b> The app started fresh and kept the unreadable copy. If you have a backup file, load it in Setup.</span><span class="btnrow"><button type="button" class="btn sm" data-act="badSave">Save that copy as a file</button><button type="button" class="btn ghost sm" data-act="badDrop">Throw it away</button></span><span class="sub" id="badMsg"></span></div>`;
@@ -2253,11 +2269,11 @@ const curCourse = () => courseById(S.ui.courseId) || S.courses.list[0];
 function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confirm = null; S.ui.bkOk = ''; try { if (location.hash.slice(1) !== v) location.hash = v; } catch (e) { /* ignore */ } render(); window.scrollTo(0, 0); }
 const ACT = {
   go: el => go(el.dataset.view),
-  openRound: el => { const r = S.rounds[el.dataset.id]; if (!r) return; if (!r.example && !isCardRound(r) && !hasPlay(r) && r.date < today() && r.createdAt && ymd(r.createdAt) === r.date) { r.was = r.date; r.date = today(); touchRound(r.id); } S.ui.bkOk = ''; leavePad(); S.ui.roundId = r.id; S.ui.hole = holeToPlay(r); S.ui.editShot = null; render(); window.scrollTo(0, 0); },
+  openRound: el => { const r = S.rounds[el.dataset.id]; if (!r) return; playedToday(r); S.ui.bkOk = ''; leavePad(); S.ui.roundId = r.id; S.ui.hole = holeToPlay(r); S.ui.editShot = null; render(); window.scrollTo(0, 0); },
   newer: () => location.reload(), pracOk: () => { S.ui.pracEnd = false; render(); }, unreadDrop: () => { if (!takeOther(readLocal())) { unread = false; saveLocal(); } render(); },
   awake: el => { try { localStorage.setItem(AWAKE, el.dataset.v); } catch (e) { /* not kept */ } render(); },
   nrLog: el => { S.ui.nr.log = el.dataset.v; setLogPref(el.dataset.v); render(); },
-  logMode: el => { const r = curRound(), h = curHole(); if (!r) return; if (el.dataset.v === 'hole') r.log = 'hole'; else delete r.log; setLogPref(el.dataset.v); leavePad(); S.ui.meas = null; if (h && h.card && !h.card.s && h.ok == null && el.dataset.v === 'shot') delete h.card; touchRound(r.id); render(); },
+  logMode: el => { const r = curRound(), h = curHole(); if (!r) return; if (el.dataset.v === 'hole') r.log = 'hole'; else delete r.log; setLogPref(el.dataset.v); leavePad(); S.ui.meas = null; touchRound(r.id); render(); },
   qT: el => quickEdit((c, h) => { const v = +el.dataset.v; c.t = c.t === v ? 0 : v; if (c.t && !c.c) { c.c = teeGuess(curRound(), h); if (c.c) c.cg = 1; } else if (!c.t && c.cg) { delete c.c; delete c.cg; } }),
   qC: el => quickEdit(c => { const v = el.dataset.v; if (c.c === v && !c.cg) delete c.c; else c.c = v; delete c.cg; }),
   qPen: el => quickEdit(c => { const v = el.dataset.v, all = String(c.pen || ''), n = all.split(v).length - 1; c.pen = all.split(v).join('') + v.repeat((n + 1) % 3); if (!c.pen) delete c.tp; }),
@@ -2270,9 +2286,9 @@ const ACT = {
   qAll: () => { S.ui.qAll = true; render(); }, qMore: () => { S.ui.qMore = true; render(); },
   qClear: () => { const h = curHole(); if (!h || !h.card) return; delete h.card; delete h.ok; h.done = false; S.ui.confirm = null; touchRound(S.ui.roundId); render(); },
   nrPost: el => { S.ui.nr.post = el.dataset.v === '1'; try { localStorage.setItem(POST_K, el.dataset.v); } catch (e) { /* not kept: asked again next time */ } render(); },
-  roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; leavePad(); Object.values(S.ui.pads).forEach(p => { if (p.cAuto && !p.own && p.key.startsWith(r.id + ':')) { p.c = ''; p.cAuto = p.after = false; } }); S.ui.aim = null; touchRound(r.id); render(); },
-  dateBack: () => { const r = curRound(); if (!r || !r.was) return; r.date = r.was; delete r.was; touchRound(r.id); render(); },
-  playOn: () => { const r = curRound(); if (!r) return; delete r.over; S.ui.pad = null; S.ui.aim = null; touchRound(r.id); render(); window.scrollTo(0, 0); },
+  roundPost: el => { const r = curRound(); if (!r) return; r.post = el.dataset.v === '1'; leavePad(); noTips(r); S.ui.aim = null; touchRound(r.id); render(); },
+  dateBack: () => { const r = curRound(); if (!r || !r.was) return; r.date = r.was; delete r.was; r.dated = 1; touchRound(r.id); render(); },
+  playOn: () => { const r = curRound(); if (!r) return; delete r.over; leavePad(); noTips(r); S.ui.aim = null; touchRound(r.id); render(); window.scrollTo(0, 0); },
   roundOver: () => { const r = roundOn(); if (r) { r.over = 1; touchRound(r.id); } render(); },
   roundFree: () => { const r = roundOn(); if (r) { r.post = false; S.ui.pad = null; touchRound(r.id); } render(); },
   closeRound: () => { leavePad(); S.ui.roundId = null; S.ui.confirm = null; render(); window.scrollTo(0, 0); },
@@ -2340,7 +2356,7 @@ const ACT = {
       h.shots.splice(i, k);
       const f = h.shots[0]; if (i === 0 && f) { f.lie = s.lie; f.d = s.d; if (s.g) f.g = s.g; else delete f.g; }          // the hole still starts on the tee
     }
-    const keep = !h.done && padWorth(S.ui.pad) ? S.ui.pad : null; if (keep) { keep.key = `${S.ui.roundId}:${S.ui.hole}:${h.shots.length}`; if (!h.shots.length) { keep.d0 = String(startPos(h).d || ''); delete keep.d0t; } }
+    const keep = !h.done && padWorth(S.ui.pad) ? S.ui.pad : null; if (keep) { keep.key = `${S.ui.roundId}:${S.ui.hole}:${h.shots.length}`; if (S.ui.mark) S.ui.mark.key = keep.key; if (!h.shots.length) { keep.d0 = String(startPos(h).d || ''); delete keep.d0t; } }
     S.ui.editShot = null; S.ui.pad = keep; touchRound(S.ui.roundId); render();
   },
   ask: el => { S.ui.confirm = el.dataset.v; render(); },
@@ -2423,14 +2439,14 @@ const ACT = {
   openShot: el => { const r = S.rounds[el.dataset.r]; if (!r) return; leavePad(); S.ui.roundId = r.id; S.ui.hole = Math.max(0, Math.min(r.holes.length - 1, +el.dataset.h || 0)); S.ui.pad = null; S.ui.editShot = null; go('rounds'); },
   copyBackup: async () => {
     const box = $('#backup'), msg = $('#backupMsg');
-    if (practice) { msg.textContent = 'Leave practice mode first, so the backup holds your real data.'; return; }
+    if (practice || unread) { msg.textContent = practice ? 'Leave practice mode first, so the backup holds your real data.' : NOT_YET; return; }
     const txt = backupText();
     try { await navigator.clipboard.writeText(txt); msg.textContent = 'Copied.'; } catch (e) { S.ui.backup = txt; box.value = txt; box.focus(); box.select(); msg.textContent = 'Select all of the text in the box and copy it.'; }
   },
   restore: () => {
     const msg = () => $('#backupMsg'); let b = null;
     try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }          // checked before anything here is removed
-    unread = false; Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });          // Replace everything: also what could not be read
+    if (!practice) { unread = false; blank = 0; } Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });          // Replace everything: also what could not be read
     S.settings = b.settings; S.courses = b.courses; S.rounds = b.rounds; mergeGeo();
     S.ui.confirm = null; S.ui.backup = ''; touchSettings(); touchCourses();
     // each round keeps the time it was really changed, or an old copy would later win over a newer one
@@ -2452,7 +2468,7 @@ function fillAim() {
   if (x.par === 3) { S.ui.aimMode = 'ap'; S.ui.ap.dist = y; S.ui.ap.lie = 'tee'; S.ui.ap.club = ''; } else { S.ui.aimMode = 'tee'; S.ui.tee.len = y; }
 }
 /** A card corrected while a round is on: the same hole in every round that still has holes to play. */
-function inPlay(c, n, f, blank) { const week = ymd(Date.now() - 7 * 864e5); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || (!blank && r.date < week && (r.over || !r.holes.some(h => !h.done)))) return; let ch = false; r.holes.forEach(h => { if (h.cid === c.id && h.n === n && f(h, r)) ch = true; }); if (ch) { leavePad(); touchRound(r.id); } }); }
+function inPlay(c, n, f, blank) { const week = ymd(Date.now() - 7 * 864e5); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r)) return; const old = r.date < week && (r.over || !r.holes.some(h => !h.done)); let ch = false; r.holes.forEach(h => { if (h.cid === c.id && h.n === n && (!old || (blank && blank(h))) && f(h, r)) ch = true; }); if (ch) { leavePad(); touchRound(r.id); } }); }
 const CH = {
   baseline: el => { S.settings.baseline = el.value; touchSettings(); render(); },
   abHole: el => { const a = S.ui.lab.ab, k = el.dataset.k, v = Math.round(pf(el.value)); if (k === 'par' ? (v >= 3 && v <= 5) : (v >= 60 && v <= 700)) a[k] = v; render(); },
@@ -2490,7 +2506,7 @@ const CH = {
   qYds: el => { const h = curHole(), v = Math.round(pf(el.value)); if (h && v > 0 && v <= MOST.len) { h.yt = 1; typedYards(h, v); touchRound(S.ui.roundId); } S.ui.yErr = h && v > MOST.len ? { h, t:`A hole of ${v} yards? Check the number.` } : null; render(); },
   padD: () => render(),          // the bar at the bottom goes from Mark ball here to Save shot
   padD0: () => { const h = curHole(), p = S.ui.pad; if (!h || !p || h.shots.length) return; const v = Math.round(pf(p.d0)); if (v > MOST.len) { p.err = `A hole of ${v} yards? Check the number in Hole plays.`; p.d0 = String(startPos(h).d || ''); if (wait) { p.slip = 1; setTimeout(() => { delete p.slip; }, 300); } render(); return; } delete p.slip; if (v > 0 && +h.yards > 0) { if (v === +h.yards) delete h.ty; else h.ty = v; touchRound(S.ui.roundId); } if (h.par === 3 && p.cAuto) resuggest(h, p); render(); },
-  edD: el => { const i = +el.dataset.i, v = pf(el.value), t = finishRef(i), bad = t && tooFar(v, t.lie); S.ui.edNote = bad ? { h:curHole(), i, t:bad } : null; if (t && v > 0 && !bad) { t.d = v; delete t.u; touchRound(S.ui.roundId); } render(); },
+  edD: el => { const i = +el.dataset.i, v = pf(el.value), t = finishRef(i), bad = t && tooFar(v, t.lie); S.ui.edNote = bad ? { h:curHole(), i, t:bad } : null; if (t && v > 0 && !bad) { t.d = v; delete t.u; const h = curHole(), p = S.ui.pad; if (t === h.next && p && p.cAuto && !p.own) { p.c = suggestClub(curRound(), h, startPos(h), p.d0, p.after); p.cAuto = !!p.c; } touchRound(S.ui.roundId); } render(); },
   edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0 && v <= MOST.len) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); touchRound(S.ui.roundId); } render(); },
   roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; touchRound(r.id); } },
   statCourse: el => { S.ui.statCourse = el.value; render(); },
@@ -2499,7 +2515,7 @@ const CH = {
   teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = el.value.trim(); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || r.over || isCardRound(r) || !r.holes.some(h => !h.done)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { s.forEach(q => { q.tee = nm; }); touchRound(r.id); } }); render(); },
   hPar: el => { const v = Math.round(pf(el.value)), c = curCourse(), x = c.holes[+el.dataset.i], was = x.par; if (v >= 3 && v <= 6) { x.par = v; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.par !== was) return false; h.par = v; return true; }); } render(); },
   hHcp: el => { const v = Math.round(pf(el.value)); curCourse().holes[+el.dataset.i].hcp = v > 0 ? v : null; touchCourses(); },
-  hYds: el => { const v = Math.round(pf(el.value)), c = curCourse(), t = c.tees[+el.dataset.t], was = +t.yards[+el.dataset.i] || 0; t.yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.shots.length || +h.yards !== was || !r.segs.some(s => s.courseId === c.id && s.tee === t.name)) return false; h.yards = v > 0 ? v : 0; return true; }, !was); },
+  hYds: el => { const v = Math.round(pf(el.value)), c = curCourse(), t = c.tees[+el.dataset.t], was = +t.yards[+el.dataset.i] || 0; t.yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.shots.length || +h.yards !== was || !r.segs.some(s => s.courseId === c.id && s.tee === t.name)) return false; h.yards = v > 0 ? v : 0; if (!was) h.yc = Date.now(); return true; }, h => !was || Date.now() - nz(h.yc) < 7 * 864e5); },          // yc: when the card filled in the yards of a hole already played. A slip put right within a week reaches those rounds too
   gpText: el => { const x = gpHoleX(); if (!x) return; x.plan[el.dataset.k] = el.value; touchCourses(); render(); },
   plan: el => { const x = curCourse().holes[+el.dataset.n - 1]; x.plan[el.dataset.k] = el.value; touchCourses(); if (el.dataset.k === 'club') render(); },
   aimCourse: el => { S.ui.aimCourse = el.value; S.ui.aimHole = ''; render(); },
@@ -2513,7 +2529,7 @@ const CH = {
 const IN = {
   lab1: el => { const o = S.ui.lab.one, k = el.dataset.k; o[k] = +el.value; const out = $('#lab1-' + k + 'v'), box = $('#lab1-out'); if (out) out.textContent = `${o[k]} ${labRange(k === 'd0' ? o.l0 : o.l1).unit}`; if (box) box.innerHTML = lab1Out(); },
   lab3: el => { const a = S.ui.lab.aim, k = el.dataset.k; a[k] = +el.value; const out = $('#lab3-' + k + 'v'), box = $('#lab3-out'); if (out) out.textContent = `${a[k]} yds`; if (box) box.innerHTML = lab3Out(); },
-  padD: el => { const p = S.ui.pad; if (p) { const had = p.soft && p.g; p.d = el.value; p.err = ''; byHand(p); if (had) mountMap(); keepPlace(); } }, padD0: el => { const p = S.ui.pad; if (p) { p.d0 = el.value; p.d0t = 1; p.err = ''; keepPlace(); } }, backup: el => { S.ui.backup = el.value; }, roundNotes: el => { const r = curRound(); if (r) r.notes = el.value; } };
+  padD: el => { const p = S.ui.pad; if (p) { const had = p.soft && p.g; p.d = el.value; p.err = ''; byHand(p); if (had) mountMap(); keepPlace(); } }, padD0: el => { const p = S.ui.pad; if (p) { p.d0 = el.value; p.d0t = 1; p.err = ''; keepPlace(); } }, backup: el => { S.ui.backup = el.value; }, roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; later('notes', () => touchRound(r.id), 300); } } };
 const SUB = {
   newRound: () => {
     const nr = S.ui.nr, segs = [[nr.c1, nr.t1], [nr.c2, nr.t2]].filter(x => courseById(x[0]));
@@ -2569,7 +2585,7 @@ Object.assign(ACT, {
   markBall: async () => {
     const r = curRound(), h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.done) return;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
-    const job = S.ui.mark = { key:padFor(r, S.ui.hole).key, then:'' }, cen = SLMap.centroid(geo.g), away = f => SLMap.dist(f.ll, cen), off = f => f.acc * SLMap.YD;
+    delete padFor(r, S.ui.hole).askH; const job = S.ui.mark = { key:padFor(r, S.ui.hole).key, then:'' }, cen = SLMap.centroid(geo.g), away = f => SLMap.dist(f.ll, cen), off = f => f.acc * SLMap.YD;
     const on = () => S.ui.mark === job && curHole() === h && !h.done && !!S.ui.pad && S.ui.pad.key === job.key;          // false once anything was done by hand: a pin placed, a distance typed, the shot saved
     say('Getting your position…');
     // A position a few seconds old shows at once, as a pin still being checked. It is saved only when the GPS has confirmed it, or the app has said how old it is.
@@ -2588,8 +2604,8 @@ Object.assign(ACT, {
     if (job.then) { const old = ageOf(fx), wide = off(fx) > 18, n = h.shots.length; S.ui.mark = null; SUB[job.then](); if ((old || wide) && h.shots.length > n) say(old ? `Saved with a GPS position ${old} seconds old. If you had walked since, undo the shot and mark the ball again.` : `Saved with a GPS position good to only about ${yds(off(fx))} yards. If that is too rough, undo the shot and mark the ball again.`); return; }          // Save shot was tapped while the pin was still being checked
     const old = ageOf(fx), poor = off(fx) > 18 ? `GPS is only good to about ${yds(off(fx))} yards right now. If the pin looks off, tap it and then drag it.` : '';
     if (old || poor) say([old ? `The newest GPS position is ${old} seconds old. If you have walked since, remove the pin and mark again.` : '', poor].filter(Boolean).join(' '));
-    if (off(fx) > 12) {          // the first position after unlocking is often a poor one: take a clearly better one if it comes while nothing else has been done
-      const b = await SLMap.better(fx, 6000); await calm();
+    if (off(fx) > 12 || old) {          // the first position after unlocking is often a poor one: take a clearly better one if it comes while nothing else has been done
+      const b = await SLMap.better(old ? { t:fx.t, acc:Infinity } : fx, 6000); await calm();
       if (b && on() && away(b) <= 900) { const lie1 = S.ui.pad.lie; setBall(b.ll, false, true); if (S.ui.pad.lie !== lie1) swapped = performance.now(); say(`Pin moved to a better position, good to about ${yds(off(b))} yards.`); }
     }
     if (S.ui.mark === job) S.ui.mark = null;
@@ -2599,7 +2615,7 @@ Object.assign(ACT, {
     const h = curHole(), geo = h && geoOf(holeDef(h)); if (!geo || h.shots.length) return;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
     say('Getting your position…'); const box = $('#pad-d0'), typed0 = box ? box.value : '';
-    let fx = await SLMap.locate(8000); if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || fx; } await calm();
+    let fx = await SLMap.locate(8000); if (curHole() !== h || h.shots.length) return; if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || newest(fx); } await calm();
     if (curHole() !== h || h.shots.length) return; const now0 = $('#pad-d0'), own = now0 && now0.value !== typed0 ? now0.value : '';
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     if (SLMap.dist(fx.ll, SLMap.centroid(geo.g)) > 900) { say('GPS puts you too far from this hole to be on its tee.'); return; }
@@ -2646,7 +2662,7 @@ Object.assign(ACT, {
     const e = editHole(); if (!e) return; const n0 = e.ed.n;
     if (!SLMap.gps.want) { SLMap.gpsSet(true); liveMap(); }
     say('Getting your position…');
-    let fx = await SLMap.locate(8000); if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || fx; } await calm();
+    let fx = await SLMap.locate(8000); if (S.ui.mapEd !== e.ed || e.ed.n !== n0) return; if (fx && fx.acc * SLMap.YD > 12) { say('The GPS is still rough. Stand still for a moment…'); fx = await SLMap.better(fx, 6000) || newest(fx); } await calm();
     if (S.ui.mapEd !== e.ed || e.ed.n !== n0) return;
     if (!fx) { say(SLMap.gps.err || 'No GPS position yet. Try again in a moment.'); return; }
     const old = ageOf(fx);
@@ -2708,7 +2724,7 @@ document.addEventListener('pointermove', e => {
 { let lastW = window.innerWidth; window.addEventListener('resize', () => { const slot = $('#mapSlot'); if (slot && curRound() && S.ui.view === 'rounds') sizePhoto(slot); if (window.innerWidth === lastW) return; lastW = window.innerWidth; later('rz', () => { if (S.ui.view === 'stats' || S.ui.view === 'aim' || S.ui.view === 'guide') render(); }, 200); }); }
 window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue)) calm().then(render); });
 document.addEventListener('visibilitychange', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
-document.addEventListener('visibilitychange', () => { if (document.hidden) { markNow(); keepPlace(); } holdScreen(); }); window.addEventListener('pagehide', keepPlace);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { markNow(); keepPlace(); const e = document.activeElement; if (e && e.matches('#r-notes,#pl-notes,#pl-aim,#pl-avoid') && CH[e.dataset.ch]) CH[e.dataset.ch](e); } holdScreen(); }); window.addEventListener('pagehide', keepPlace);
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== S.ui.view) { S.ui.view = v; S.ui.confirm = null; render(); } });
 
 loadLocal(); takePlace();

@@ -252,7 +252,7 @@ const SLMap = (() => {
     const c = new AbortController(), stop = () => c.abort(); let t = null; const wait = () => { clearTimeout(t); t = setTimeout(stop, ms); }; wait(); sig.addEventListener('abort', stop, { once: true });
     return fetch(url, { signal: c.signal }).then(async r => {
       if (!r.ok) { const e = new Error('photo tile ' + r.status); e.status = r.status; throw e; }
-      if (/json|text/.test(r.headers.get('content-type') || '')) throw new Error('not a picture');          // some errors come with status 200
+      if (/json|text/.test(r.headers.get('content-type') || '')) { const j = await r.json().catch(() => null), e = new Error('not a picture'), k = j && j.error && +j.error.code; if (k >= 400) e.status = k; throw e; }          // some errors come with status 200 and say in words what they are: a key that is not accepted is not asked for again and again
       if (!r.body) return r.arrayBuffer();
       const got = [], from = r.body.getReader(); for (;;) { wait(); const x = await from.read(); if (x.done) return new Blob(got).arrayBuffer(); got.push(x.value); }
     }).finally(() => { clearTimeout(t); sig.removeEventListener('abort', stop); });

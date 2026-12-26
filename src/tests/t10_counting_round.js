@@ -87,7 +87,7 @@ let fails = 0;
   t.ok(/Not for handicap/i.test(await t.text(`.rcard[data-id="${casual}"]`)), 'and it says so in the list of rounds');
 
   // ---------- 7. which rounds are "being played now"
-  const put = rounds => p.evaluate(rs => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); rs.forEach(r => { d.rounds[r.id] = Object.assign({ createdAt: 1, updatedAt: 1, segs: [{ courseId: 'sdcc-caobas', name: 'SDCC Caobas', tee: 'Blue' }] }, r); }); localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); }, rounds);
+  const put = rounds => p.evaluate(rs => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); rs.forEach(r => { d.rounds[r.id] = Object.assign({ createdAt: Date.now(), updatedAt: 1, segs: [{ courseId: 'sdcc-caobas', name: 'SDCC Caobas', tee: 'Blue' }] }, r); }); localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); }, rounds);
   const drop = ids => p.evaluate(ids => { const d = JSON.parse(localStorage.getItem('strokeLedger.v1')); ids.forEach(i => delete d.rounds[i]); localStorage.setItem('strokeLedger.v1', JSON.stringify(d)); }, ids);
   const now = await p.evaluate(() => { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; });
   const H = (n, done) => ({ cid: 'sdcc-caobas', n, par: 4, yards: 400, shots: done ? [{ lie: 'tee', d: 400, c: 'D' }] : [], done: !!done });

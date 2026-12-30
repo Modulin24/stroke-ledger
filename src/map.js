@@ -579,6 +579,7 @@ const SLMap = (() => {
     const m = model, g = m.green && m.green.length >= 3 ? m.green : null, c = g ? centroid(g) : null, me = fresh() ? gps.fix.ll : null;
     if (m.mode === 'edit') {
       if (kind === 'me') { if (me) map.jumpTo({ center: [me[1], me[0]], zoom: Math.max(map.getZoom(), 17.5) }); return; }
+      if (kind === 'green' && g) { frame(g, 0, { t: 44, b: 50, l: 44, r: 84 }, 21); return; }
       const pts = [m.tee].concat(m.green || []).filter(p => p && ok(p));
       if (pts.length >= 2) frame(pts, 0, { t: 44, b: 50, l: 44, r: 84 }, 19.5);
       else { const p = pts[0] || m.center; if (p && ok(p)) map.jumpTo({ center: [p[1], p[0]], zoom: pts[0] ? 18 : m.centerZoom || 16.3, bearing: 0 }); }

@@ -45,7 +45,7 @@ const SGE = (() => {
   DELTA.h5 = blend(DELTA.scratch, DELTA.h10, 0.52);
   DELTA.h20 = blend(DELTA.h10, DELTA.h15, 1.7);
   const BASES = { tour:'PGA Tour', scratch:'Scratch', h5:'5 handicap', h10:'10 handicap', h15:'15 handicap', h20:'20 handicap' };
-  const LIES = { tee:'Tee', fwy:'Fairway', rgh:'Rough', snd:'Sand', rec:'Recovery', grn:'Green' };
+  const LIES = { tee:'Tee', fwy:'Fairway', rgh:'Rough', snd:'Sand', rec:'Trees', grn:'Green' };
   // Make percentage by putt length band. Amateur rows: Shot Scope. Tour row: approximate, from the Tour putt table.
   const BANDS = [[0,3],[3,6],[6,9],[9,12],[12,18],[18,24],[24,30],[30,999]];
   const MAKE = { tour:[99,84,56,38,24,14,9,4], scratch:[98,76,49,34,19,12,7,4], h5:[96,67,44,34,19,13,7,3], h10:[96,65,39,26,18,10,7,3], h15:[93,59,36,22,16,9,7,2], h20:[90,55,33,18,14,7,5,2] };

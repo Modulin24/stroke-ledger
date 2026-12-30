@@ -106,8 +106,8 @@ const SLMap = (() => {
     };
     const spot = L => {
       if (find(L, 'o')) return ['o', 1 + o.again];
+      if (inside(L, G)) return ['grn', o.cost('grn', toPin(L))];          // before the water: an outline of a pond can lie a few yards over the edge of the green
       const w = find(L, 'w'); if (w) return ['w', 1 + o.cost('rgh', toPin(crossing(L, w)))];
-      if (inside(L, G)) return ['grn', o.cost('grn', toPin(L))];
       for (const k of ['snd', 'fwy', 'rec']) if (find(L, k)) return [k, o.cost(k, toPin(L))];
       return ['rgh', o.cost('rgh', toPin(L))];
     };

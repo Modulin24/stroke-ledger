@@ -118,14 +118,25 @@ function saveLocal() {
   if (!notSaved) markHas();
 }
 function markHas() { if (hasMark || !Object.values(S.rounds).some(r => !r.example && hasPlay(r))) return; hasMark = true; try { localStorage.setItem(HAS, '1'); } catch (e) { /* marked the next time */ } }
+/** Two windows that save in the same instant: the copy that comes in does not hold what was done here a moment ago. That is laid back on top of it, each round by its own time. True when there was something. */
+function layBack(j) {
+  const t = Date.now() - 3000, up = x => (x && +x.updatedAt) || 0, newer = (a, b) => up(a) > t && up(a) <= Date.now() && up(a) > up(b); let did = false;
+  if (newer(S.settings, j.settings)) { j.settings = S.settings; did = true; }
+  if (newer(S.courses, j.courses)) { j.courses = S.courses; did = true; }
+  j.rounds = j.rounds || {}; j.tomb = j.tomb || {};
+  Object.values(S.rounds).forEach(r => { if (newer(r, j.rounds[r.id]) && !(j.tomb[r.id] >= up(r))) { j.rounds[r.id] = r; delete j.tomb[r.id]; did = true; } });
+  Object.keys(S.tomb).forEach(id => { if (S.tomb[id] > t && j.rounds[id] && up(j.rounds[id]) <= S.tomb[id]) { delete j.rounds[id]; j.tomb[id] = S.tomb[id]; did = true; } });
+  return did;
+}
 /** Another window of the app on this device saved something: take its copy, so that two open windows never overwrite each other. */
-function takeOther(txt) {
+function takeOther(txt, live) {
   if (!txt || txt === lastText) return false;
   let j = null; try { j = JSON.parse(txt); } catch (e) { return false; }
   if (!j || typeof j !== 'object') return false;
   if (practice) { practice = JSON.stringify({ settings:j.settings, courses:j.courses, rounds:j.rounds, pads:JSON.parse(practice).pads }); lastText = txt; unread = false; return false; }
+  const late = !!live && !unread && !blank && layBack(j);
   try { takeState(j); } catch (e) { return false; }
-  lastText = txt; unread = false;
+  lastText = txt; unread = false; if (late) saveLocal();
   if (S.ui.roundId && !S.rounds[S.ui.roundId]) S.ui.roundId = null;
   return true;
 }
@@ -205,7 +216,7 @@ const lift = () => { finger = false; if (due) render(); afterTap.splice(0).forEa
 ['pointerup', 'pointercancel', 'mouseup'].forEach(k => document.addEventListener(k, () => { clearTimeout(liftT); liftT = setTimeout(lift, 40); }, true));          // an iPhone tells the mouse events and the click right after the finger is off
 /* Two quick taps on one spot are one tap: after the first one another button may stand under the finger, and an answer tapped twice would be taken off again. The buttons where a
    second tap means something, such as a second penalty stroke or the next hole, still get it. */
-const ONCE = /^(finishRound|rehit|undoShot|editShot|edClub|edMiss|qS|qP|qFp|qT|qC|qOk|padLie|padFt|padClub|padMiss|dk\w+)$/; let tapWas = { t:-1e9, x:0, y:0, k:'' }, swapped = -1e9;          // swapped: when the bar last changed by itself
+const ONCE = /^(finishRound|delClub|rehit|undoShot|editShot|edClub|edMiss|qS|qP|qFp|qT|qC|qOk|padLie|padFt|padClub|padMiss|dk\w+)$/; let tapWas = { t:-1e9, x:0, y:0, k:'' }, swapped = -1e9;          // swapped: when the bar last changed by itself
 document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('[data-act]'), q = b || !e.target.closest ? null : e.target.closest('button,a,summary,select,input,textarea'), k = b ? `${b.dataset.act}:${b.dataset.v || ''}` : q ? 'box:' + (q.id || q.textContent) : 'page', was = tapWas; if (!(e.detail > 0)) return;          // from the keyboard, or from the app itself
   tapWas = { t:e.timeStamp, x:e.clientX, y:e.clientY, k };
@@ -339,7 +350,7 @@ const opts = () => ({ argYards: +S.settings.argYards || 50, wedgeYards: +S.setti
 const courseById = id => S.courses.list.find(c => c.id === id);
 const club = id => S.settings.bag.find(b => b.id === id);
 const clubName = id => { const c = club(id) || (S.settings.gone && S.settings.gone[id] && { name: String(S.settings.gone[id]) }) || CLUBS.find(x => x.id === id); return c ? c.name : (id || ''); };   // a club taken out of the bag keeps its name on old shots
-const putterId = () => { const p = S.settings.bag.find(b => /putt/i.test(b.name)); return p ? p.id : ''; };
+const putterId = () => { const b = S.settings.bag, p = b.find(k => /putt/i.test(k.name)) || b.find(k => k.id === 'P' && !(+k.carry > 0)); return p ? p.id : ''; };          // also when it has been given a name of its own
 const allRounds = () => Object.values(S.rounds).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
 const hasPlay = r => (r.holes || []).some(h => h.done || h.card || (h.shots && h.shots.length));
 const statRounds = () => { const all = allRounds(), real = all.filter(r => !r.example && hasPlay(r)); return real.length ? real : all; };
@@ -815,6 +826,8 @@ function xlDate(X, v) {
   let m = String(v).match(/(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return `${m[1]}-${p2(m[2])}-${p2(m[3])}`;
   m = String(v).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? `${m[3]}-${p2(m[1])}-${p2(m[2])}` : '';
 }
+/** A nine by the name in a file: the course with just that name, else one whose name holds it ("Pinos" for "SDCC Pinos"). */
+const nineNamed = p => { const l = S.courses.list.filter(c => c.holes.length === 9); return l.find(c => c.name.trim().toLowerCase() === p) || l.find(c => c.name.toLowerCase().includes(p)); };
 function buildImport(X, wb) {
   const H = rowsOf(X, wb, 'Holes'), R = rowsOf(X, wb, 'Rounds') || [];
   if (!H || !H.length) throw new Error('This workbook has no "Holes" sheet with rows in it. Choose the TheGrint stats workbook.');
@@ -831,7 +844,7 @@ function buildImport(X, wb) {
     const date = xlDate(X, m.date) || xlDate(X, hs[0].date) || today();
     const cname = String(m.course || 'TheGrint round').trim(), teeName = m.tee == null ? '' : String(m.tee).trim();
     const parts = cname.split('|')[0].split('/').map(s => s.trim().toLowerCase()).filter(Boolean);
-    const nines = parts.map(p => S.courses.list.find(c => c.holes.length === 9 && c.name.toLowerCase().includes(p)));
+    const nines = parts.map(nineNamed);
     const nineOf = h => nines[+h.hole > 9 ? 1 : 0];
     const linked = parts.length <= 2 && hs.every(h => { const c = +h.hole <= 18 && nineOf(h), x = c && c.holes[(+h.hole - 1) % 9]; return x && +x.par === +h.par; });
     const key = 'tg-' + slug(cname), segs = [];
@@ -946,8 +959,8 @@ function buildCardImport(X, cs) {
   const plans = {}, seenPar = {}, maxHole = {}, cand = {}, pending = {};
   order.forEach(key => {
     const g = groups[key], cname = g.course, parts = cname.split('/').map(s => s.trim().toLowerCase()).filter(Boolean), all = g.list.reduce((a, b) => a.concat(b), []);
-    const nines = parts.map(p => S.courses.list.find(c => c.holes.length === 9 && c.name.toLowerCase().includes(p)));
-    const viaNines = parts.length >= 1 && parts.length <= 2 && nines.every(Boolean) && all.every(h => nines[h.hole > 9 ? 1 : 0]);
+    const nines = parts.map(nineNamed), same = S.courses.list.find(c => c.name.trim().toLowerCase() === cname.toLowerCase());
+    const viaNines = !(same && all.every(h => same.holes[h.hole - 1])) && parts.length >= 1 && parts.length <= 2 && nines.every(Boolean) && all.every(h => nines[h.hole > 9 ? 1 : 0]);
     const ckey = 'sc-' + slug(cname);
     let known = viaNines ? null : (S.courses.list.find(c => c.name.trim().toLowerCase() === cname.toLowerCase()) || courseById(ckey) || null);
     if (known && !all.every(h => known.holes[h.hole - 1])) known = null;
@@ -1690,11 +1703,11 @@ function vGuide() {
 function vSetup() {
   const st = S.settings, o = opts(), G = E.aggregate(statRounds(), base(), o), px = E.clubProx(G.recs.filter(x => { const k = club(x.c); return !k || x.d <= reachOf(k) * 1.1 + 10; }), o);
   let h = vImport() + mapSetup() + `<section class="card" id="bagCard"><h2 class="h2">Your bag</h2><p class="sub">Your clubs and how far you hit them, in yards. Total is where the ball finishes: it picks the club the shot pad suggests. The ± columns describe your shot pattern, one direction at a time: about 2 shots in 3 finish within that many yards left or right of where you aimed, and 2 in 3 within that many long or short. Usual miss is where the middle of your shots sits next to your aim, like 8 R for 8 yards right. Leave it at 0 if you don't know it. The aim tools use them all.</p>
-    <p class="sub" id="bagSaved">Each change is saved on this device as soon as you leave the box, and stays for every round until you change it again. Change a carry and the total moves with it, until you type a total yourself.</p>
+    ${S.ui.boxNo ? `<p class="err" role="alert">${esc(S.ui.boxNo)}</p>` : ''}<p class="sub" id="bagSaved">Each change is saved on this device as soon as you leave the box, and stays for every round until you change it again. Change a carry and the total moves with it, until you type a total yourself.</p>
     ${st.bagEstimated ? `<p class="note">These distances are estimates worked out from a 105 mph driver swing. Replace them with your simulator carries.</p>` : ''}
-    ${tbl(['Club','Carry','Total','± left-right','± long-short','Usual miss','From your rounds',''], st.bag.map((c, i) => [`<input class="wide" id="bag-name-${i}" type="text" data-ch="bag" data-i="${i}" data-k="name" value="${esc(c.name)}" aria-label="Club name">`,
-      ...['carry','total','lat','depth'].map(k => `<input id="bag-${k}-${i}" type="text" inputmode="numeric" data-ch="bag" data-i="${i}" data-k="${k}" value="${esc(c[k])}" aria-label="${k}, ${esc(c.name)}">`),
-      `<input id="bag-side-${i}" type="text" autocomplete="off" autocapitalize="characters" data-ch="bag" data-i="${i}" data-k="side" value="${sideText(+c.side || 0)}" aria-label="usual miss, ${esc(c.name)}">`,
+    ${tbl(['Club','Carry','Total','± left-right','± long-short','Usual miss','From your rounds',''], st.bag.map((c, i) => [`<input class="wide" id="bag-name-${i}" type="text" data-ch="bag" data-id="${esc(c.id)}" data-k="name" value="${esc(c.name)}" aria-label="Club name">`,
+      ...['carry','total','lat','depth'].map(k => `<input id="bag-${k}-${i}" type="text" inputmode="numeric" data-ch="bag" data-id="${esc(c.id)}" data-k="${k}" value="${esc(c[k])}" aria-label="${k}, ${esc(c.name)}">`),
+      `<input id="bag-side-${i}" type="text" autocomplete="off" autocapitalize="characters" data-ch="bag" data-id="${esc(c.id)}" data-k="side" value="${sideText(+c.side || 0)}" aria-label="usual miss, ${esc(c.name)}">`,
       px[c.id] && px[c.id].n >= 3 ? `± ${num(px[c.id].avg / 1.25, 0)} (${px[c.id].n} shots)` : '–',
       st.bag.length > 1 ? `<button type="button" class="btn ghost sm" data-act="delClub" data-i="${i}" aria-label="Remove ${esc(c.name)} from the bag">Remove</button>` : '']))}
     <div class="btnrow"><label class="f inline">The same usual miss for every club<input id="bag-side-all" type="text" autocomplete="off" autocapitalize="characters" placeholder="8 R" aria-label="usual miss for every club"></label><button type="button" class="btn ghost sm" data-act="sideAll">Set</button></div>
@@ -1723,15 +1736,22 @@ const planEmpty = p => !p || !(p.club || p.aim || p.avoid || p.notes || p.ag);
 /** What a backup knows about the courses on this device that is missing here, or was changed later there. Each comes with the change itself, so that what is announced and what is done cannot differ.
     up is when a plan or a map was last edited by hand. Plans and maps from before December 2026 carry none, and never win over one that is here. */
 function courseNews(b) {
-  const o = { plans:0, maps:0, lines:0, tees:0, act:[] }, later = (y, x) => ((y && y.up) || 0) > ((x && x.up) || 0), has = g => !!g && !!(g.t || (g.g || []).length), hz = g => ((g && g.h) || []).length;
+  const o = { plans:0, maps:0, lines:0, tees:0, nums:0, card:[], act:[] }, later = (y, x) => ((y && y.up) || 0) > ((x && x.up) || 0), has = g => !!g && !!(g.t || (g.g || []).length), hz = g => ((g && g.h) || []).length;
   const differ = (y, x, ks) => ks.some(k => JSON.stringify(y[k] || '') !== JSON.stringify(x[k] || ''));
   b.courses.list.forEach(c => {
     const m = courseById(c.id); if (!m) return;
     if (MAPS && SLMap.ok(c.loc) && !SLMap.ok(m.loc)) o.act.push(() => { m.loc = c.loc; });
-    c.tees.forEach(t => { if (!m.tees.some(k => k.name === t.name)) { o.tees++; o.act.push(() => { m.tees.push(t); }); } });
+    let other = m.name !== c.name;          // where both have a number the one here stays, and the course is named in card
+    c.tees.forEach(t => {
+      const k = m.tees.find(z => z.name === t.name); if (!k) { o.tees++; o.act.push(() => { m.tees.push(t); }); return; }
+      t.yards.slice(0, m.holes.length).forEach((y, i) => { const v = +k.yards[i] || 0; if (!(y > 0) || v === y) return; if (v) other = true; else { o.nums++; o.act.push(() => { k.yards[i] = y; }); } });
+    });
+    m.holes.forEach((x, i) => { const y = c.holes[i]; if (!y) return; if (x.par !== y.par || (x.hcp && y.hcp && x.hcp !== y.hcp)) other = true; if (!x.hcp && y.hcp) { o.nums++; o.act.push(() => { x.hcp = y.hcp; }); } });
+    if (other) o.card.push(m.name);
     m.holes.forEach((x, i) => {
       const y = c.holes[i]; if (!y) return; const gx = x.geo, gy = y.geo;
-      if (has(gy) && (!has(gx) || (later(gy, gx) && differ(gy, gx, ['t', 'g', 'h'])))) { o.maps++; o.act.push(() => { x.geo = gy; }); }
+      // a hole he mapped himself on the other device goes before the pins that come with the app
+      if (has(gy) && (!has(gx) || ((later(gy, gx) || (gy.u && !gx.u)) && differ(gy, gx, ['t', 'g', 'h'])))) { o.maps++; o.act.push(() => { x.geo = gy; }); }
       else if (has(gy) && hz(gy) && !hz(gx) && !later(gx, gy)) { o.lines++; o.act.push(() => { x.geo = Object.assign({}, gx, { h:gy.h, u:1, hb:1 }, gy.up ? { up:gy.up } : {}); }); }          // his own: the map that comes with the app must not take the place of a hole he has drawn on
       if (!planEmpty(y.plan) && (planEmpty(x.plan) ? !later(x.plan, y.plan) : later(y.plan, x.plan) && differ(y.plan, x.plan, ['club', 'aim', 'avoid', 'notes', 'ag']))) { o.plans++; o.act.push(() => { x.plan = y.plan; }); }
     });
@@ -1755,13 +1775,13 @@ function backupPlan(b) {
 }
 function restoreChoice() {
   let b = null; try { b = readBackup(S.ui.backup); } catch (e) { return `<div class="note"><p class="err" role="alert">That is not a WEEK backup. Nothing was changed.</p><div class="btnrow"><button class="btn sm ghost" data-act="cancel">OK</button></div></div>`; }
-  const o = backupPlan(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, ds = o.file.map(r => r.date).filter(Boolean).sort();
+  const o = backupPlan(b), lost = o.here.filter(r => !b.rounds[r.id]).length, n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, ds = o.file.map(r => r.date).filter(Boolean).sort();
   const adds = [o.add.length && n(o.add.length, 'round'), o.courses.length && n(o.courses.length, 'course')].filter(Boolean);
   const w = o.news, brings = [w.plans && n(w.plans, 'hole plan'), w.maps && `the map of ${n(w.maps, 'hole')}`, w.lines && `the hazards drawn on ${n(w.lines, 'hole')}`, w.tees && n(w.tees, 'tee')].filter(Boolean);
-  const will = [adds.length && `add ${adds.join(' and ')}`, brings.length && `bring ${brings.join(', ').replace(/, ([^,]*)$/, ' and $1')} that ${w.plans + w.maps + w.lines + w.tees === 1 ? 'is' : 'are'} missing or older here`, o.swap.length && `put the shots of ${n(o.swap.length, 'round')} in place of the scorecard`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
+  const will = [adds.length && `add ${adds.join(' and ')}`, brings.length && `bring ${brings.join(', ').replace(/, ([^,]*)$/, ' and $1')} that ${w.plans + w.maps + w.lines + w.tees === 1 ? 'is' : 'are'} missing or older here`, w.nums && `fill in ${n(w.nums, 'blank number')} on your scorecards`, o.swap.length && `put the shots of ${n(o.swap.length, 'round')} in place of the scorecard`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
   return `<div class="note bknag" id="bkChoice"><p>The backup holds <b>${n(o.file.length, 'round')}</b>${ds.length ? ` (${dateLabel(ds[0])} to ${dateLabel(ds[ds.length - 1])})` : ''} and ${n(b.courses.list.length, 'course')}. This device has ${n(o.here.length, 'round')}.</p>
-    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : `change nothing: ${o.keep ? `${o.keep === 1 ? 'one round is different, and the one here was changed later' : `${o.keep} rounds are different, and the ones here were changed later`}` : 'everything in it is already here'}`}. ${o.fuller.map(f => `The round of ${dateLabel(f[0])} has ${n(f[1], 'finished hole')} in the file and ${f[2]} here. To take the one in the file, delete it here first. `).join('')}${o.swap.length ? 'Nothing else' : 'Nothing'} on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.${o.bags ? ' The file holds a different bag. To take that one too, tap <b>Add, and use its bag</b>.' : ''}</p>
-    <p><b>Replace everything</b> puts the backup in place of the courses, rounds, bag and settings on this device.</p>
+    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : `change nothing: ${o.keep ? `${o.keep === 1 ? 'one round is different, and the one here was changed later' : `${o.keep} rounds are different, and the ones here were changed later`}` : 'everything in it is already here'}`}. ${o.fuller.map(f => `The round of ${dateLabel(f[0])} has ${n(f[1], 'finished hole')} in the file and ${f[2]} here. To take the one in the file, delete it here first. `).join('')}${o.swap.length ? 'Nothing else' : 'Nothing'} on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.${w.card.length ? ` The scorecard of ${esc(w.card.join(', '))} is different in the file. The one here stays.` : ''}${o.bags ? ' The file holds a different bag. To take that one too, tap <b>Add, and use its bag</b>.' : ''}</p>
+    <p><b>Replace everything</b> puts the backup in place of the courses, rounds, bag and settings on this device.${lost ? ` <b>${n(lost, 'round')} on this device ${lost === 1 ? 'is' : 'are'} not in the file and will be deleted for good.</b>` : ''}</p>
     <div class="btnrow"><button class="btn sm" data-act="mergeBackup">Add to what is here</button>${o.bags ? '<button class="btn sm ghost" data-act="mergeBackup" data-bag="1">Add, and use its bag</button>' : ''}<button class="btn sm ghost danger" data-act="restore">Replace everything</button><button class="btn sm ghost" data-act="cancel">Cancel</button></div></div>`;
 }
 /** Add a backup to this device. Rounds, plans and maps that are missing here come in; of one that is in both, the version changed last stays. The bag here stays, unless he asks for the one in the file. */
@@ -1998,7 +2018,7 @@ function editModel() {
 function editChange(fn) {
   const e = editHole(); if (!e) return;
   const geo = e.x.geo = Object.assign({ t:null, g:[] }, e.x.geo || {}); geo.g = geo.g || [];
-  (e.ed.hist = e.ed.hist || []).push(JSON.stringify([geo.t, geo.g, geo.h || null, e.ed.hz == null ? null : e.ed.hz])); if (e.ed.hist.length > 40) e.ed.hist.shift();
+  (e.ed.hist = e.ed.hist || []).push(JSON.stringify([geo.t, geo.g, geo.h || null, e.ed.hz == null ? null : e.ed.hz, geo.u || 0])); if (e.ed.hist.length > 40) e.ed.hist.shift();
   fn(geo, e); geo.u = geo.hb = 1; geo.up = Date.now();
   if (!SLMap.ok(e.c.loc)) e.c.loc = geo.t || geo.g[0] || null;
   touchCourses(); render();
@@ -2135,7 +2155,7 @@ function gpsClubCard() {
       m.nLat ? `± ${yds(m.lat)}<small> (${m.nLat})</small>` : '–', side(m.bias), m.nDep ? `± ${yds(m.dep)}<small> (${m.nDep})</small>` : '–'];
   }));
   const ready = bag.filter(c => M[c.id].nFull >= GPS_MIN.d);
-  if (ready.length) h += `<div class="chips"><span class="lbl">Use in bag</span>${ready.map(c => `<button type="button" class="chip" data-act="useGps" data-c="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>`;
+  if (ready.length) h += `<div class="chips"><span class="lbl">Use in bag</span>${ready.map(c => `<button type="button" class="chip" data-act="useGps" data-c="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>` + (S.ui.bagSaid ? `<p class="note okn" role="status">${esc(S.ui.bagSaid)}</p>` : '');
   return h + `<p class="sub">Typical is the middle shot once mishits under 80% of it are left out. ± left-right is measured against the aim you set with Aim, the hole plan's tee aim, or on a straight hole the line to the green; shots hit from within reach of the green are measured against the flag, which also gives ± long-short. Shots with a penalty are left out, because where they finished is not on the map.</p>
     <p class="sub">Use in bag sets the club's total to Typical and moves its carry by the same share. The ± figures change only once they rest on ${GPS_MIN.pat} shots or more, and the usual miss once it rests on ${GPS_MIN.side} and is clearly to one side: from then on the ± left-right is the spread around that miss. Your bag numbers drive the suggested club, the Aim tools and the game plan; strokes gained does not use them.</p></section>`;
 }
@@ -2254,19 +2274,21 @@ function backupFacts() {
     : persistState === 'no' ? "This device may clear the app's data if it runs short of space. A backup file is the only copy that survives that." : '';
   return `<p class="sub" id="bkFacts">${t ? `Last backup file from this device: ${dateLabel(ymd(t))} (${agoText(t)}).` : 'No backup file saved from this device yet.'} ${st}</p>`;
 }
-const mapText = () => JSON.stringify({ app:'stroke-ledger-map', v:1, courses: S.courses.list.filter(c => c.holes.some(x => x.geo && (x.geo.t || (x.geo.g || []).length))).map(c => ({ id:c.id, name:c.name, loc:c.loc || null, holes:c.holes.map(x => x.geo ? Object.assign({ t:x.geo.t || null, g:x.geo.g || [] }, hazOf(x.geo).length ? { h:hazOf(x.geo) } : {}) : null) })) });
+const mapText = () => JSON.stringify({ app:'stroke-ledger-map', v:2, courses: S.courses.list.filter(c => c.holes.some(x => x.geo && (x.geo.t || (x.geo.g || []).length))).map(c => ({ id:c.id, name:c.name, loc:c.loc || null, holes:c.holes.map(x => x.geo ? Object.assign({ t:x.geo.t || null, g:x.geo.g || [] }, x.geo.u ? { u:1 } : {}, hazOf(x.geo).length ? { h:hazOf(x.geo) } : {}) : null) })) });
 const cleanHaz = h => objs(h).map(z => { const pts = (a, n) => (Array.isArray(a) ? a : []).filter(SLMap.ok).slice(0, n).map(SLMap.r6), ln = pts(z.ln, 30); return Object.assign({ k:String(z.k), p:pts(z.p, 62) }, ln.length > 1 ? { ln } : {}, z.fl ? { fl:1 } : {}); }).filter(SLMap.okHaz);
 function loadMapText(txt) {
   const j = JSON.parse(txt); if (!j || j.app !== 'stroke-ledger-map' || !Array.isArray(j.courses)) throw new Error('x');
-  let holes = 0, cs = 0, hz = 0;
+  let holes = 0, cs = 0, hz = 0, over = 0;
   j.courses.forEach(fc => {
     const c = courseById(fc.id) || S.courses.list.find(k => nk(k.name) === nk(fc.name || '')); if (!c) return;
     let n = 0;
-    (fc.holes || []).forEach((g, i) => { const x = c.holes[i]; if (!x || !g) return; const t = SLMap.ok(g.t) ? SLMap.r6(g.t) : null, gg = (g.g || []).filter(SLMap.ok).map(SLMap.r6); if (!t && !gg.length) return; const h = cleanHaz(g.h), had = x.geo && x.geo.h; x.geo = { t, g:gg, u:1, up:Date.now() }; if (h.length) x.geo.h = h; else if (had) x.geo.h = had; hz += h.length; n++; });          // a file without outlines leaves the ones already drawn
+    (fc.holes || []).forEach((g, i) => { const x = c.holes[i]; if (!x || !g) return; const t = SLMap.ok(g.t) ? SLMap.r6(g.t) : null, gg = (g.g || []).filter(SLMap.ok).map(SLMap.r6); if (!t && !gg.length) return;
+      const b0 = (((window.SL_GEO || {}).courses || {})[c.id] || { holes:[] }).holes[i], theirs = j.v >= 2 ? !!g.u : !b0 || JSON.stringify([t, gg]) !== JSON.stringify([b0.t || null, b0.g]) || cleanHaz(g.h).length > cleanHaz(b0.h).length; if (!theirs && geoOf(x)) return;          // the pins that come with the app are here already, and never go over a hole the golfer mapped
+      const h = cleanHaz(g.h), old = x.geo || {}, had = old.h; if (old.u && geoOf(x)) over++; x.geo = { t:t || (SLMap.ok(old.t) ? old.t : null), g: gg.length >= 3 || !(old.g || []).length ? gg : old.g, u:1, hb:1, up:Date.now() }; if (h.length) x.geo.h = h; else if (had) x.geo.h = had; hz += h.length; n++; });          // a file without outlines leaves the ones already drawn
     if (n) { cs++; holes += n; if (SLMap.ok(fc.loc) && !SLMap.ok(c.loc)) c.loc = fc.loc; }
   });
   if (holes) touchCourses();
-  return { holes, cs, hz };
+  return { holes, cs, hz, over };
 }
 
 /* ---------- when the device does not keep the data ---------- */
@@ -2300,11 +2322,11 @@ function swapIn(view, html) {
   });
 }
 /** While the screen is being drawn again. Some browsers tell a change when a box with a half-typed number is taken out of the page: that is dealt with once the new screen stands. */
-let drawing = false, drawnOn = ''; const told = [];          // drawnOn: the day the screen was last drawn
+let drawing = false, drawnOn = '', drawnView = ''; const told = [];          // drawnOn: the day the screen was last drawn
 function render() {
   if (wait) { due = true; return; } due = false;
   const outer = !drawing; drawing = true; try { draw(); } finally { if (outer) drawing = false; }
-  if (outer) told.splice(0).forEach(f => f());
+  if (outer && told.length) { told.splice(0).forEach(f => f()); drawing = true; try { draw(); } finally { drawing = false; } }          // the boxes show what was just told
 }
 function draw() {
   drawnOn = today();
@@ -2312,7 +2334,9 @@ function draw() {
   put($('#tabs'), TABS.map(([v, l]) => `<button class="tab" data-act="go" data-view="${v}" ${S.ui.view === v ? 'aria-current="page"' : ''}>${l}</button>`).join(''));
   $('#setupBtn').setAttribute('aria-pressed', S.ui.view === 'setup');
   put($('#baseSel'), Object.keys(E.BASES).map(k => opt(k, E.BASES[k], base())).join(''));
+  const wide = drawnView === S.ui.view ? [...$('#view').querySelectorAll('.twrap')].map(e => e.scrollLeft) : []; drawnView = S.ui.view;
   swapIn($('#view'), saveTrouble() + (practice ? `<div class="pbanner" role="status"><span><b>Practice mode.</b> Nothing you change is being saved.</span><button class="btn sm" data-act="practiceOff">Leave practice mode</button></div>` : '') + VIEW[S.ui.view]());
+  { const now = $('#view').querySelectorAll('.twrap'); if (now.length === wide.length) now.forEach((e, i) => { if (wide[i]) e.scrollLeft = wide[i]; }); }          // a table pushed sideways stays where the thumb left it
   syncUi();
   { const app = $('.app'); if (app) app.classList.toggle('focus', (S.ui.view === 'rounds' && !!curRound()) || (S.ui.view === 'courses' && !!(S.ui.mapEd || S.ui.gp))); }
   { const s = $('.strip.two'), c = s && s.querySelector('.cur'); if (c && s.scrollWidth > s.clientWidth + 4) s.scrollLeft = c.offsetLeft - s.offsetLeft - (s.clientWidth - c.offsetWidth) / 2; }          // one row on a low screen: the hole being played is in view
@@ -2328,7 +2352,7 @@ const curHole = () => { const r = curRound(); return r && r.holes[S.ui.hole]; };
 const finishRef = i => { const h = curHole(); return h ? (h.shots[i + 1] || (!h.done && h.next) || null) : null; };
 const backupText = () => JSON.stringify({ app:'stroke-ledger', v:1, settings:S.settings, courses:S.courses, rounds:S.rounds });
 const curCourse = () => courseById(S.ui.courseId) || S.courses.list[0];
-function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confirm = null; S.ui.bkOk = ''; try { if (location.hash.slice(1) !== v) location.hash = v; } catch (e) { /* ignore */ } render(); window.scrollTo(0, 0); }
+function go(v) { if (!VIEWS.includes(v)) v = 'rounds'; S.ui.view = v; S.ui.confirm = null; S.ui.bkOk = ''; S.ui.boxNo = S.ui.bagSaid = ''; try { if (location.hash.slice(1) !== v) location.hash = v; } catch (e) { /* ignore */ } render(); window.scrollTo(0, 0); }
 const ACT = {
   toSum: () => { const e = $('#roundSum'); if (e) e.scrollIntoView({ block:'start' }); },
   go: el => go(el.dataset.view),
@@ -2431,7 +2455,7 @@ const ACT = {
   course: el => { S.ui.courseId = el.dataset.id; S.ui.openHole = null; S.ui.editCard = false; S.ui.confirm = null; render(); },
   editCard: () => { S.ui.editCard = !S.ui.editCard; S.ui.confirm = null; render(); },
   openHole: el => { const n = +el.dataset.n; S.ui.openHole = S.ui.openHole === n ? null : n; render(); },
-  addTee: () => { const c = curCourse(); c.tees.push({ name:'Tee ' + (c.tees.length + 1), yards: c.holes.map(() => 0) }); touchCourses(); render(); },
+  addTee: () => { const c = curCourse(); c.tees.push({ name:freeTee(c, 'Tee ' + (c.tees.length + 1)), yards: c.holes.map(() => 0) }); touchCourses(); render(); },
   delTee: () => { const c = curCourse(); if (c.tees.length > 1) { const t = c.tees.pop(); if (c.defaultTee === t.name) c.defaultTee = c.tees[0].name; S.ui.confirm = null; touchCourses(); render(); } },
   delCourse: () => { const c = curCourse(); S.courses.list = S.courses.list.filter(x => x !== c); S.ui.courseId = null; S.ui.confirm = null; S.ui.editCard = false; touchCourses(); render(); },
   gpOpen: el => { const c = curCourse(); if (!c) return; S.ui.courseId = c.id; S.ui.gp = { cid:c.id, n:+el.dataset.n || 1 }; S.ui.openHole = null; render(); window.scrollTo(0, 0); },
@@ -2492,14 +2516,14 @@ const ACT = {
     if (src) {                                   // from the list: placed where it belongs between the clubs already there
       if (bag.some(b => b.id === id)) return;
       const rank = b => CLUBS.findIndex(c => c.id === b.id), at = bag.findIndex(b => rank(b) > rank(src));
-      bag.splice(at < 0 ? bag.length : at, 0, Object.assign({}, src));
+      const o = (S.settings.out || {})[id]; bag.splice(at < 0 ? bag.length : at, 0, o && typeof o === 'object' ? normSettings({ bag:[Object.assign({}, o, { id })] }).bag[0] : Object.assign({}, src));          // back in with the numbers it left with
     } else {                                     // a custom club goes in just ahead of the putter
       const p = bag.findIndex(b => b.id === 'P' || /putt/i.test(b.name));
       bag.splice(p < 0 ? bag.length : p, 0, { id:'c' + uid(), name:'New club', carry:100, total:102, lat:9, depth:7 });
     }
     touchSettings(); render();
   },
-  delClub: el => { const bag = S.settings.bag, i = +el.dataset.i; if (bag.length > 1 && bag[i]) { const c = bag.splice(i, 1)[0]; S.settings.gone = Object.assign({}, S.settings.gone, { [c.id]: c.name }); touchSettings(); render(); } },
+  delClub: el => { const bag = S.settings.bag, i = +el.dataset.i; if (bag.length > 1 && bag[i]) { const c = bag.splice(i, 1)[0]; S.settings.gone = Object.assign({}, S.settings.gone, { [c.id]: c.name }); if (CLUBS.some(k => k.id === c.id)) S.settings.out = Object.assign({}, S.settings.out, { [c.id]: c }); touchSettings(); render(); } },
   openShot: el => { const r = S.rounds[el.dataset.r]; if (!r) return; leavePad(); S.ui.roundId = r.id; S.ui.hole = Math.max(0, Math.min(r.holes.length - 1, +el.dataset.h || 0)); S.ui.pad = null; S.ui.editShot = null; go('rounds'); },
   copyBackup: async () => {
     const box = $('#backup'), msg = $('#backupMsg');
@@ -2527,6 +2551,8 @@ const ACT = {
     msg().textContent = `Done: ${n(o.add.length, 'round')} added${o.newer.length ? `, ${o.newer.length} updated` : ''}${o.same + o.keep ? `, ${o.same + o.keep} already here` : ''}${o.courses.length ? `, ${n(o.courses.length, 'course')} added` : ''}${w.plans ? `, ${n(w.plans, 'hole plan')} brought in` : ''}${w.maps + w.lines ? `, ${n(w.maps + w.lines, 'hole')} with a newer map` : ''}${o.bag ? ', and the bag in the file is now yours' : ''}.`;
   }
 };
+/** A tee name no other tee of the course has: a round finds its tee by name, so a second "Blue" becomes "Blue 2". */
+const freeTee = (c, nm, t) => { let v = nm; for (let k = 2; v && c.tees.some(q => q !== t && q.name.trim().toLowerCase() === v.toLowerCase()); k++) v = `${nm} ${k}`; return v; };
 function fillAim() {
   const c = courseById(S.ui.aimCourse), n = +S.ui.aimHole, x = c && c.holes[n - 1]; if (!x) return;
   const tee = c.tees.find(t => t.name === c.defaultTee) || c.tees[0], y = tee ? +tee.yards[n - 1] || 0 : 0;
@@ -2558,7 +2584,7 @@ const CH = {
     const f = el.files && el.files[0]; if (!f) return;
     S.ui.imp = { status:'reading' }; render();
     try {
-      const X = await loadXlsx(), wb = X.read(await f.arrayBuffer(), { type:'array' });
+      const X = await loadXlsx(), raw = await f.arrayBuffer(); let wb; try { wb = X.read(raw, { type:'array' }); } catch (e) { throw new Error('That file could not be read. It is damaged, or it is not a spreadsheet. Save it again as an Excel file (.xlsx) and choose it here.'); }
       const cs = findCardSheet(X, wb);
       if (!cs && CARD && !wb.SheetNames.some(n => nk(n) === 'holes')) throw new Error('This file has no sheet with Hole and Score columns. Save the template, fill it in and choose it here.');
       S.ui.imp = { status:'ready', out: markTwins(cs ? buildCardImport(X, cs) : buildImport(X, wb)), name:f.name };
@@ -2578,7 +2604,7 @@ const CH = {
   statCourse: el => { S.ui.statCourse = el.value; render(); },
   cName: el => { const c = curCourse(); c.name = el.value.trim() || c.name; touchCourses(); render(); },
   cDef: el => { curCourse().defaultTee = el.value; touchCourses(); render(); },
-  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = el.value.trim(); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || c.tees.some(q => q !== t && q.name === was)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { s.forEach(q => { q.tee = nm; }); touchRound(r.id); } }); render(); },
+  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = freeTee(c, el.value.trim(), t); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || c.tees.some(q => q !== t && q.name === was)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { s.forEach(q => { q.tee = nm; }); touchRound(r.id); } }); render(); },
   hPar: el => { const v = Math.round(pf(el.value)), c = curCourse(), x = c.holes[+el.dataset.i], was = x.par; if (v >= 3 && v <= 6) { x.par = v; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.par !== was) return false; h.par = v; return true; }); } render(); },
   hHcp: el => { const v = Math.round(pf(el.value)); curCourse().holes[+el.dataset.i].hcp = v > 0 ? v : null; touchCourses(); },
   hYds: el => { const v = Math.round(pf(el.value)); S.ui.cardErr = v > MOST.len ? `A hole of ${v} yards? The old number stays: check it.` : ''; if (v > MOST.len) { render(); return; } if ($('#cardErr')) $('#cardErr').textContent = ''; const c = curCourse(), t = c.tees[+el.dataset.t], was = +t.yards[+el.dataset.i] || 0; t.yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.shots.length || +h.yards !== was || !r.segs.some(s => s.courseId === c.id && s.tee === t.name)) return false; h.yards = v > 0 ? v : 0; if (!was) h.yc = Date.now(); return true; }, h => !was || Date.now() - nz(h.yc) < 7 * 864e5); },          // yc: when the card filled in the yards of a hole already played. A slip put right within a week reaches those rounds too
@@ -2589,8 +2615,8 @@ const CH = {
   tee: el => { const k = el.dataset.k; S.ui.tee[k] = (k === 'lType' || k === 'rType') ? el.value : typed(k, el.value, S.ui.tee[k]); render(); },
   ap: el => { const k = el.dataset.k; S.ui.ap[k] = ['lie','club','left','right','short','long'].includes(k) ? el.value : typed(k, el.value, S.ui.ap[k]); render(); },
   calc: el => { const k = el.dataset.k, c = S.ui.calc; if (k === 'l1') { c.holed = el.value === 'holed'; if (!c.holed) c.l1 = el.value; } else if (k === 'l0') c.l0 = el.value; else { const v = pf(el.value); if (v >= 0 && !tooFar(v, k === 'd0' ? c.l0 : k === 'd1' ? c.l1 : 'fwy')) c[k] = v; } render(); },
-  bag: el => { const c = S.settings.bag[+el.dataset.i], k = el.dataset.k; if (k === 'name') c.name = el.value.trim() || c.name; else if (k === 'side') { const v = readSide(el.value); if (v != null) c.side = v; } else { const v = typed(k, el.value, null), was = +c.carry; if (v != null) { c[k] = v; if (k === 'total') c.tt = 1; else if (k === 'carry' && !c.tt && was > 0 && v > 0 && +c.total > 0) c.total = Math.min(MOST.total, Math.round(c.total * v / was)); } } S.settings.bagEstimated = false; touchSettings(); render(); },
-  setNum: el => { const v = pf(el.value); if (v > 0) { S.settings[el.dataset.k] = v; touchSettings(); } render(); }
+  bag: el => { const c = club(el.dataset.id), k = el.dataset.k; if (!c) return; if (k === 'name') c.name = el.value.trim() || c.name; else if (k === 'side') { const v = readSide(el.value); if (v != null) c.side = v; } else { const v = typed(k, el.value, null), was = +c.carry; if (v == null) { S.ui.boxNo = `${c.name}: "${el.value}" is not a number this box takes (0 to ${MOST[k]}). It went back to ${c[k]}.`; render(); return; } if (v != null) { c[k] = v; if (k === 'total') { c.tt = 1; delete c.roll; } else if (k === 'carry' && !c.tt) { if (!(+c.roll > 0) && was > 0 && +c.total > 0) c.roll = c.total / was; if (v > 0 && +c.roll > 0) c.total = Math.min(MOST.total, Math.round(v * c.roll)); } } } S.settings.bagEstimated = false; S.ui.boxNo = ''; touchSettings(); render(); },
+  setNum: el => { const v = pf(el.value); if (v > 0 && v <= (el.dataset.k === 'argYards' ? 100 : 250)) { S.settings[el.dataset.k] = v; touchSettings(); } render(); }
 };
 const IN = {
   lab1: el => { const o = S.ui.lab.one, k = el.dataset.k; o[k] = +el.value; const out = $('#lab1-' + k + 'v'), box = $('#lab1-out'); if (out) out.textContent = `${o[k]} ${labRange(k === 'd0' ? o.l0 : o.l1).unit}`; if (box) box.innerHTML = lab1Out(); },
@@ -2624,7 +2650,7 @@ const SUB = {
     const name = f.querySelector('#ac-name').value.trim(), n = +f.querySelector('#ac-holes').value || 9, tn = f.querySelector('#ac-tee').value.trim() || 'White';
     if (!name) return;
     const c = { id:'c' + uid(), name, defaultTee:tn, tees:[{ name:tn, yards:Array(n).fill(0) }], holes:Array.from({ length:n }, () => ({ par:4, hcp:null, plan:{ club:'', aim:'', avoid:'', notes:'' } })) };
-    S.courses.list.push(c); S.ui.courseId = c.id; S.ui.editCard = true; touchCourses(); render();
+    S.courses.list.push(c); S.ui.courseId = c.id; S.ui.editCard = true; touchCourses(); render(); window.scrollTo(0, 0);
   }
 };
 Object.assign(ACT, {
@@ -2719,7 +2745,8 @@ Object.assign(ACT, {
   mapEdClose: () => { const ed = S.ui.mapEd; dropBits(); S.ui.mapEd = null; if (ed && ed.back === 'plan') { S.ui.gp = { cid:ed.cid, n:ed.n }; render(); window.scrollTo(0, 0); return; } if (ed && ed.back && curRound()) go('rounds'); else { render(); window.scrollTo(0, 0); } },
   mapEdHole: el => { const e = editHole(), n = +el.dataset.n; if (!e || !e.c.holes[n - 1]) return; dropBits(); const x = e.c.holes[n - 1]; e.ed.n = n; e.ed.hz = null; e.ed.hist = []; if (e.ed.tool !== 'haz' || !geoOf(x)) e.ed.tool = x.geo && SLMap.ok(x.geo.t) ? 'green' : 'tee'; render(); },
   mapTool: el => { if (S.ui.mapEd) { dropBits(); S.ui.mapEd.tool = el.dataset.v; S.ui.mapEd.hz = null; render(); } },
-  mapUndo: () => { const e = editHole(); if (!e || !(e.ed.hist || []).length) return; const [t, g, h, k] = JSON.parse(e.ed.hist.pop()); e.x.geo = Object.assign(e.x.geo || {}, { t, g, u:1, up:Date.now() }); if (h) e.x.geo.h = h; else delete e.x.geo.h; e.ed.hz = k; touchCourses(); render(); },
+  /** Undo. A hole that had the pins that come with the app has them again, and is not taken for one the golfer mapped (u). */
+  mapUndo: () => { const e = editHole(); if (!e || !(e.ed.hist || []).length) return; const [t, g, h, k, u] = JSON.parse(e.ed.hist.pop()); e.x.geo = Object.assign(e.x.geo || {}, { t, g, u:1, up:Date.now() }); if (!u) { delete e.x.geo.u; delete e.x.geo.up; } if (h) e.x.geo.h = h; else delete e.x.geo.h; e.ed.hz = k; touchCourses(); render(); },
   hazNew: el => { const v = el.dataset.v; dropBits(); editChange((geo, e) => { geo.h = (geo.h || []).concat([v === 'l' ? { k:'o', p:[], ln:[] } : { k:v, p:[] }]); e.ed.hz = geo.h.length - 1; }); },
   hazFlip: () => editChange((geo, e) => { const z = (geo.h || [])[e.ed.hz]; if (!z || !z.ln) return; if (z.fl) delete z.fl; else z.fl = 1; beyond(z, geo, z.ln); }),
   hazPick: el => { const e = editHole(), i = +el.dataset.i; if (!e) return; const z = (e.x.geo.h || [])[i]; dropBits(); const at = (e.x.geo.h || []).indexOf(z); e.ed.hz = e.ed.hz === at || at < 0 ? null : at; render(); },
@@ -2763,12 +2790,12 @@ Object.assign(ACT, {
   sideAll: () => { const v = readSide(($('#bag-side-all') || {}).value || ''); if (v == null) return; S.settings.bag.forEach(c => { if (+c.carry > 0 && c.id !== putterId()) c.side = v; }); touchSettings(); render(); },
   useGps: el => {
     const m = measuredClubs()[el.dataset.c], k = club(el.dataset.c); if (!m || !k || m.nFull < GPS_MIN.d) return;
-    const ratio = +k.total > 0 && +k.carry > 0 ? +k.carry / +k.total : 0.94;
-    k.total = Math.round(m.typ); k.carry = Math.round(m.typ * ratio);
+    const ratio = +k.total > 0 && +k.carry > 0 ? +k.carry / +k.total : 0.94, old = `carry ${k.carry}, total ${k.total}, ± ${k.lat} and ± ${k.depth}`;
+    k.total = Math.round(m.typ); k.carry = Math.round(m.typ * ratio); delete k.roll;
     if (m.nLat >= GPS_MIN.side) k.side = Math.abs(m.bias) > 2 * m.sd / Math.sqrt(m.nLat) ? Math.round(m.bias) : 0;          // a side only when the numbers show it clearly; with that many shots and no clear side there is none
     if (m.nLat >= GPS_MIN.pat) k.lat = Math.max(2, Math.round(+k.side ? m.sd : m.lat));          // with a usual miss in the bag the ± is the spread around it, not around the aim
     if (m.nDep >= GPS_MIN.pat) k.depth = Math.max(2, Math.round(m.dep));
-    S.settings.bagEstimated = false; touchSettings(); render();
+    S.settings.bagEstimated = false; S.ui.bagSaid = `${k.name} in your bag is now carry ${k.carry}, total ${k.total}, ± ${k.lat} and ± ${k.depth}. It was ${old}.`; touchSettings(); render();
   }
 });
 Object.assign(CH, {
@@ -2776,7 +2803,7 @@ Object.assign(CH, {
   mapFile: async el => {
     const f = el.files && el.files[0]; if (!f) return;
     let t = '';
-    try { const r = loadMapText(await f.text()); t = r.holes ? `Loaded ${r.holes} hole${r.holes > 1 ? 's' : ''} on ${r.cs} course${r.cs > 1 ? 's' : ''}${r.hz ? `, with ${r.hz} outline${r.hz > 1 ? 's' : ''} of water, sand, trees or boundary` : ''}.` : 'That file has no holes for the courses in this app.'; }
+    try { const r = loadMapText(await f.text()); t = r.holes ? `Loaded ${r.holes} hole${r.holes > 1 ? 's' : ''} on ${r.cs} course${r.cs > 1 ? 's' : ''}${r.hz ? `, with ${r.hz} outline${r.hz > 1 ? 's' : ''} of water, sand, trees or boundary` : ''}.${r.over ? ` ${r.over} of them took the place of pins you had set yourself.` : ''}` : 'That file has nothing new for the courses in this app.'; }
     catch (e) { t = 'That file is not a WEEK course map.'; }
     render(); const msg = $('#mapFileMsg'); if (msg) msg.textContent = t;
   }
@@ -2801,7 +2828,7 @@ document.addEventListener('pointermove', e => {
   tip.innerHTML = `<b>Aim ${a === 0 ? 'centre' : Math.abs(a) + (a < 0 ? ' left' : ' right')}</b><br>` + lastTee.map(r => { const c = r.plan.curve.find(x => x.a === a); return c ? `${esc(r.c.name)} ${c.v.toFixed(2)}` : ''; }).filter(Boolean).join('<br>');
 });
 { let lastW = window.innerWidth; window.addEventListener('resize', () => { const slot = $('#mapSlot'); if (slot && curRound() && S.ui.view === 'rounds') sizePhoto(slot); if (window.innerWidth === lastW) return; lastW = window.innerWidth; later('rz', () => { if (S.ui.view === 'stats' || S.ui.view === 'aim' || S.ui.view === 'guide') render(); }, 200); }); }
-window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue)) calm().then(render); });
+window.addEventListener('storage', e => { if (e.key === LS && takeOther(e.newValue, true)) calm().then(render); });
 document.addEventListener('visibilitychange', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
 document.addEventListener('visibilitychange', () => { if (document.hidden) { markNow(); keepPlace(); const e = document.activeElement; if (e && e.matches('#r-notes,#pl-notes,#pl-aim,#pl-avoid') && CH[e.dataset.ch]) CH[e.dataset.ch](e); } holdScreen(); }); window.addEventListener('pagehide', keepPlace);
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== S.ui.view) { S.ui.view = v; S.ui.confirm = null; render(); } });

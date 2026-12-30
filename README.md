@@ -29,7 +29,7 @@ On an iPhone, open that link in Safari, tap Share, then **Add to Home Screen**.
   `python3 src/add_osm.py <answer.json> <course id> --write`. `src/osm_fixes.json` holds what the satellite photo shows differently.
 - `src/geo.json` holds the tee and green pins that ship with the app. `python3 src/add_map.py <map file>`
   adds the pins from a course map file saved in the app's Setup page.
-- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t31`) run the app in an emulated iPhone.
+- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t32`) run the app in an emulated iPhone.
 
 ## Licences of the parts used
 

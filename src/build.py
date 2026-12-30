@@ -7,7 +7,7 @@ Reads src/head.html, src/engine.js, src/map.js, src/ui.js, src/seed.json, src/ge
 Writes index.html, geo.js, sw.js, manifest.webmanifest and icons/.
 config.js holds the site owner's map key: it is created once if missing and never overwritten.
 """
-import hashlib, json, os, re
+import hashlib, json, os, re, subprocess
 from PIL import Image, ImageDraw
 
 SRC = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(SRC)
@@ -54,6 +54,9 @@ seed = json.loads(read(S('seed.json')))
 seed_json = json.dumps(seed, separators=(',', ':'), ensure_ascii=False).replace('<', '\\u003c').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 for name, src in (('engine', eng), ('map', mp), ('ui', ui)):
     assert '</script' not in src.lower() and '<!--' not in src, name
+    try: node = subprocess.run([os.environ.get('NODE') or 'node', '--check', '-'], input=src, text=True, encoding='utf-8', capture_output=True)
+    except OSError: node = None          # no Node on this computer: the tests will tell
+    assert not node or node.returncode == 0, f'{name}.js does not parse:\n{node.stderr[:600]}'
 m = re.match(r'<style>\n(.*?)</style>\n(.*)$', head, re.S); assert m, 'head.html should be one <style> block followed by the page markup'
 css, body = m.group(1), m.group(2)
 assert 'http' not in (css + body).replace('http://www.w3.org', ''), 'the page head points at another site'

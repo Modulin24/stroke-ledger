@@ -73,7 +73,7 @@ function normCourses(c) {
   c.list = objs(c.list);
   c.list.forEach(k => {
     k.id = String(k.id || 'c' + uid()); k.name = String(k.name || 'Course');
-    k.holes = objs(k.holes); k.holes.forEach(h => { h.par = nz(h.par, 4) || 4; h.hcp = nz(h.hcp) || null; h.plan = Object.assign({ club:'', aim:'', avoid:'', notes:'' }, h.plan || {}); });
+    k.holes = objs(k.holes); k.holes.forEach(h => { const g = h.geo; if (g && g.u && !g.hb && !g.hu && Array.isArray(g.h) && g.h.length) g.hu = 1;          /* hazards he drew before December 2026 carry no date: 1 says they are his */ h.par = nz(h.par, 4) || 4; h.hcp = nz(h.hcp) || null; h.plan = Object.assign({ club:'', aim:'', avoid:'', notes:'' }, h.plan || {}); });
     k.tees = objs(k.tees); k.tees.forEach(t => { t.name = String(t.name == null ? '' : t.name); t.yards = (Array.isArray(t.yards) ? t.yards : []).map(y => nz(y)); });
   });
   return c;
@@ -1752,9 +1752,12 @@ function courseNews(b) {
       const y = c.holes[i]; if (!y) return; const gx = x.geo, gy = y.geo;
       // a hole he mapped himself on the other device goes before the pins that come with the app
       // tee and green go by when they were changed last (up), the hazards by when they were drawn last (hu): a pin moved later there does not take away what was drawn later here
-      const mine = has(gx) && (drawn(gx) > drawn(gy) || (drawn(gx) === drawn(gy) && gx.u && hz(gx) && !hz(gy))), gz = mine ? Object.assign({}, gy, { h:gx.h, hu:gx.hu, u:1, hb:1 }) : gy;
-      if (has(gy) && (!has(gx) || ((later(gy, gx) || (gy.u && !gx.u)) && differ(gz, gx, ['t', 'g', 'h'])))) { o.maps++; o.act.push(() => { x.geo = mine ? Object.assign(gz, { up:Date.now() }) : gy; }); }
-      else if (has(gy) && differ(gy, gx, ['h']) && (drawn(gy) > drawn(gx) || (hz(gy) && !hz(gx) && drawn(gy) === drawn(gx)))) { o.lines++; o.act.push(() => { x.geo = Object.assign({}, gx, { h:gy.h, hu:gy.hu, u:1, hb:1, up:Date.now() }); }); }          // his own: the map that comes with the app must not take the place of a hole he has drawn on
+      if (has(gy)) {
+        const mine = has(gx) && drawn(gx) > drawn(gy), more = drawn(gx) === 1 ? objs(gx.h).filter(z => !objs(gy.h).some(q => q.k === z.k)) : [];          // more: drawn here before there were dates, and of a kind the file does not have. Whether it was taken off there or never known there cannot be told: it stays
+        const h = more.length ? objs(gy.h).concat(more) : mine ? gx.h : gy.h, gz = mine || more.length ? Object.assign({}, gy, { h, u:1, hb:1 }, mine ? { hu:gx.hu } : {}) : gy;
+        if (!has(gx) || ((later(gy, gx) || (gy.u && !gx.u)) && differ(gz, gx, ['t', 'g', 'h']))) { o.maps++; o.act.push(() => { x.geo = gz === gy ? gy : Object.assign(gz, { up:Date.now() }); }); }
+        else if (differ(gz, gx, ['h']) && (drawn(gy) > drawn(gx) || (hz(gy) && !hz(gx) && drawn(gy) === drawn(gx)))) { o.lines++; o.act.push(() => { x.geo = Object.assign({}, gx, { h, hu:gy.hu, u:1, hb:1, up:Date.now() }); }); }          // his own: the map that comes with the app must not take the place of a hole he has drawn on
+      }
       if (planEmpty(x.plan) ? !planEmpty(y.plan) && !later(x.plan, y.plan) : later(y.plan, x.plan) && differ(y.plan, x.plan, PL)) { o.plans++; o.act.push(() => { const own = (x.plan || {}).notes; x.plan = y.plan; if (own && !x.plan.notes) { x.plan.notes = own; x.plan.up = Date.now(); } }); }          // a plan cleared later there is cleared here too; notes written here are never lost
       else if (!planEmpty(y.plan) && !planEmpty(x.plan) && differ(y.plan, x.plan, PL)) o.other++;
     });
@@ -2289,7 +2292,7 @@ function loadMapText(txt) {
       const b0 = (((window.SL_GEO || {}).courses || {})[c.id] || { holes:[] }).holes[i], theirs = j.v >= 2 ? !!g.u : !b0 || JSON.stringify([t, gg]) !== JSON.stringify([b0.t || null, b0.g]) || cleanHaz(g.h).length > cleanHaz(b0.h).length; if (!theirs && geoOf(x)) return;          // the pins that come with the app are here already, and never go over a hole the golfer mapped
       const h = cleanHaz(g.h), old = x.geo || {}, use = h.length ? h : old.h || [], t1 = t || (SLMap.ok(old.t) ? old.t : null), g1 = gg.length >= 3 || !(old.g || []).length ? gg : old.g; hz += h.length; n++;          // a file without outlines leaves the ones already drawn
       if (old.u && JSON.stringify([old.t || null, old.g || [], cleanHaz(old.h)]) === JSON.stringify([t1, g1, cleanHaz(use)])) return;          // the same here: it keeps its date, or it would win over a later one on another device
-      if (old.u && geoOf(x)) over++; const at = nz(g.up) || Date.now(), hu = h.length ? nz(g.hu) || at : old.hu; x.geo = Object.assign({ t:t1, g:g1, u:1, hb:1, up:at }, hu ? { hu } : {}, use.length ? { h:use } : {}); });
+      if (old.u && geoOf(x)) over++; const at = nz(g.up) || Date.now(), hu = h.length ? nz(g.hu) || at : old.hu || 0; x.geo = Object.assign({ t:t1, g:g1, u:1, hb:1, up:at }, hu ? { hu } : {}, use.length ? { h:use } : {}); });
     if (n) { cs++; holes += n; if (SLMap.ok(fc.loc) && !SLMap.ok(c.loc)) c.loc = fc.loc; }
   });
   if (holes) touchCourses();

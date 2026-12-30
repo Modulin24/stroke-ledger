@@ -50,7 +50,7 @@ select,input[type=text],input[type=date],textarea{background:var(--surface);bord
 textarea{width:100%;min-height:64px;resize:vertical}
 .icon-btn{background:var(--surface);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:500}
 .icon-btn[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
-@media (max-width:389px){ .base-pick{font-size:0;gap:0} #baseSel{font-size:16px} }
+@media (max-width:389px){ #baseSel{max-width:120px;padding-left:7px;padding-right:2px} }
 .sync{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .sync i{width:8px;height:8px;border-radius:50%;background:var(--line2);flex:none}
 .sync.ok i{background:var(--c3)} .sync.busy i{background:var(--flag)} .sync.bad i{background:var(--loss)}
@@ -155,7 +155,7 @@ input[type=file]::file-selector-button{font:600 13px var(--font-b);color:var(--i
 .padhead{display:flex;flex-direction:column;gap:2px}
 .padhead b{font-family:var(--font-d);font-size:22px;font-weight:600;letter-spacing:.01em}
 ol.how,ul.how{margin:0;padding-left:20px;font-size:14px;color:var(--ink2);display:flex;flex-direction:column;gap:3px}
-@media (max-width:460px){ .tab{font-size:15px;letter-spacing:0;padding-left:0;padding-right:0} .top{gap:6px;flex-wrap:nowrap} .brand{gap:6px} .brand svg{width:29px;height:34px} .top-tools{gap:6px} .base-pick{gap:4px} #baseSel{width:116px;padding-left:7px;padding-right:2px} }
+@media (max-width:460px){ .tab{font-size:15px;letter-spacing:0;padding-left:0;padding-right:0} .top{gap:6px;flex-wrap:nowrap} .brand{gap:6px} .brand svg{width:29px;height:34px} .top-tools{gap:6px} .base-pick{font-size:0;gap:0} #baseSel{font-size:16px} }
 .pbanner{position:sticky;top:env(safe-area-inset-top,0px);z-index:15;background:var(--flag);color:var(--flag-ink);border-radius:8px;padding:8px 12px;display:flex;gap:8px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .pbanner .btn{background:var(--flag-ink);color:var(--flag);border-color:var(--flag-ink)}
 .rng{display:grid;grid-template-columns:170px minmax(0,1fr) 92px;gap:4px 12px;align-items:center;font-size:14px;color:var(--ink2)}
@@ -329,7 +329,7 @@ svg .ink{fill:var(--ink)} svg .halo{paint-order:stroke;stroke:var(--surface);str
   .dk-q{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--ink2)} .dk-q span{flex:1 1 auto} .dk-q .qb{flex:0 0 68px} .dock .qb{font-size:17px} .dock.away{display:none}
 }
 @media (max-width:340px){ .fcb{gap:6px;padding:7px 8px 6px} .fcb b{font-size:28px} .fcb .c b{font-size:42px} .fcb em{font-size:11.5px} }
-@media (max-width:759px) and (max-height:700px){ .app.focus .strip.two{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:1px;margin:-1px} .app.focus .strip.two::-webkit-scrollbar{display:none} .app.focus .strip.two .hb{flex:0 0 37px} .app.focus .maptools{gap:4px} .app.focus .maptools button{min-height:38px;padding:4px 6px} .app.focus .gpsbar span{padding:3px 4px} .app.focus .fcb:not(:empty){min-height:62px;padding:4px 12px} .app.focus .fcb b{font-size:28px} .app.focus .fcb .c b,.app.focus .fcb:has(.fl) .fl b{font-size:42px} .app.focus .fcb:has(.fl) .c b{font-size:28px} .app.focus .fcb .on b{font-size:18px;padding:0} .app.focus .fcb em b{font-size:12.5px} }          /* a small phone: the buttons on the photo still fit it */
+@media (max-width:759px) and (max-height:700px){ .app.focus .strip.two{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:1px;margin:-1px} .app.focus .strip.two::-webkit-scrollbar{display:none} .app.focus .strip.two .hb{flex:0 0 37px} .app.focus .maptools{gap:4px} .app.focus .maptools button{min-height:38px;padding:4px 6px} .app.focus .gpsbar span{padding:3px 4px} }          /* a small phone: the buttons on the photo still fit it */
 .maptools{position:absolute;top:8px;right:8px;z-index:3;display:flex;flex-direction:column;gap:6px}
 .maptools button{background:rgba(14,20,18,.84);color:#e7eeea;border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:9px 6px;min-width:58px;font:600 13px var(--font-b)}
 .maptools button[aria-pressed=true]{background:#f5c518;color:#241b00;border-color:#f5c518}

@@ -78,7 +78,7 @@ select,input[type=text],input[type=date],textarea{background:var(--surface);bord
 textarea{width:100%;min-height:64px;resize:vertical}
 .icon-btn{background:var(--surface);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:500}
 .icon-btn[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
-@media (max-width:389px){ .base-pick{font-size:0;gap:0} #baseSel{font-size:16px} }
+@media (max-width:389px){ #baseSel{max-width:120px;padding-left:7px;padding-right:2px} }
 .sync{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .sync i{width:8px;height:8px;border-radius:50%;background:var(--line2);flex:none}
 .sync.ok i{background:var(--c3)} .sync.busy i{background:var(--flag)} .sync.bad i{background:var(--loss)}
@@ -183,7 +183,7 @@ input[type=file]::file-selector-button{font:600 13px var(--font-b);color:var(--i
 .padhead{display:flex;flex-direction:column;gap:2px}
 .padhead b{font-family:var(--font-d);font-size:22px;font-weight:600;letter-spacing:.01em}
 ol.how,ul.how{margin:0;padding-left:20px;font-size:14px;color:var(--ink2);display:flex;flex-direction:column;gap:3px}
-@media (max-width:460px){ .tab{font-size:15px;letter-spacing:0;padding-left:0;padding-right:0} .top{gap:6px;flex-wrap:nowrap} .brand{gap:6px} .brand svg{width:29px;height:34px} .top-tools{gap:6px} .base-pick{gap:4px} #baseSel{width:116px;padding-left:7px;padding-right:2px} }
+@media (max-width:460px){ .tab{font-size:15px;letter-spacing:0;padding-left:0;padding-right:0} .top{gap:6px;flex-wrap:nowrap} .brand{gap:6px} .brand svg{width:29px;height:34px} .top-tools{gap:6px} .base-pick{font-size:0;gap:0} #baseSel{font-size:16px} }
 .pbanner{position:sticky;top:env(safe-area-inset-top,0px);z-index:15;background:var(--flag);color:var(--flag-ink);border-radius:8px;padding:8px 12px;display:flex;gap:8px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .pbanner .btn{background:var(--flag-ink);color:var(--flag);border-color:var(--flag-ink)}
 .rng{display:grid;grid-template-columns:170px minmax(0,1fr) 92px;gap:4px 12px;align-items:center;font-size:14px;color:var(--ink2)}
@@ -357,7 +357,7 @@ svg .ink{fill:var(--ink)} svg .halo{paint-order:stroke;stroke:var(--surface);str
   .dk-q{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--ink2)} .dk-q span{flex:1 1 auto} .dk-q .qb{flex:0 0 68px} .dock .qb{font-size:17px} .dock.away{display:none}
 }
 @media (max-width:340px){ .fcb{gap:6px;padding:7px 8px 6px} .fcb b{font-size:28px} .fcb .c b{font-size:42px} .fcb em{font-size:11.5px} }
-@media (max-width:759px) and (max-height:700px){ .app.focus .strip.two{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:1px;margin:-1px} .app.focus .strip.two::-webkit-scrollbar{display:none} .app.focus .strip.two .hb{flex:0 0 37px} .app.focus .maptools{gap:4px} .app.focus .maptools button{min-height:38px;padding:4px 6px} .app.focus .gpsbar span{padding:3px 4px} .app.focus .fcb:not(:empty){min-height:62px;padding:4px 12px} .app.focus .fcb b{font-size:28px} .app.focus .fcb .c b,.app.focus .fcb:has(.fl) .fl b{font-size:42px} .app.focus .fcb:has(.fl) .c b{font-size:28px} .app.focus .fcb .on b{font-size:18px;padding:0} .app.focus .fcb em b{font-size:12.5px} }          /* a small phone: the buttons on the photo still fit it */
+@media (max-width:759px) and (max-height:700px){ .app.focus .strip.two{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:1px;margin:-1px} .app.focus .strip.two::-webkit-scrollbar{display:none} .app.focus .strip.two .hb{flex:0 0 37px} .app.focus .maptools{gap:4px} .app.focus .maptools button{min-height:38px;padding:4px 6px} .app.focus .gpsbar span{padding:3px 4px} }          /* a small phone: the buttons on the photo still fit it */
 .maptools{position:absolute;top:8px;right:8px;z-index:3;display:flex;flex-direction:column;gap:6px}
 .maptools button{background:rgba(14,20,18,.84);color:#e7eeea;border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:9px 6px;min-width:58px;font:600 13px var(--font-b)}
 .maptools button[aria-pressed=true]{background:#f5c518;color:#241b00;border-color:#f5c518}
@@ -2111,7 +2111,7 @@ function vRound(r) {
       ${p.askH ? `<div class="note" id="askHoled" role="alert"><p><b>Which one went in?</b> ${pf(p.d) > 0 ? `You entered ${esc(p.d)} ${p.lie === 'grn' ? 'feet' : 'yards'} left.` : 'The ball is marked on the photo.'}</p><div class="btnrow"><button type="button" class="btn sm" data-act="holed" data-sure="1">This shot, from ${n ? `${dist(st.d)} ${onGreen ? 'feet' : 'yards'}` : 'the tee'}</button>${p.lie === 'grn' && pf(p.d) > 0 ? `<button type="button" class="btn sm flag" data-act="holedNext">The next one, from ${esc(p.d)} feet</button>` : ''}<button type="button" class="btn ghost sm" data-act="holedNo">Neither</button></div></div>` : ''}
       ${row(`Club${p.cAuto && p.c && !onGreen ? ` <em class="tag alt" id="clubSugg">${!live ? 'Suggested' : p.after ? 'Guess' : 'Your plan'}</em>` : ''}`, clubs.map(k => b('padClub', k.id, esc(k.name), k.id === p.c)).join('') + (few ? '<button type="button" class="qb" data-act="qAll">Other</button>' : ''), 5)}
       ${tip ? `<p class="sub">${tip}</p>` : ''}
-      <div class="btnrow savebar"><button class="btn flag" type="submit">Save shot</button><button class="btn ghost" type="button" data-act="holed">Holed it</button>${onGreen ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}</div>
+      <div class="btnrow savebar"><button class="btn${onGreen ? '' : ' flag'}" type="submit">Save shot</button><button class="btn ${onGreen ? 'flag' : 'ghost'}" type="button" data-act="holed">Holed it</button>${onGreen ? `<button class="btn ghost" type="button" data-act="putts" data-v="2">2 putts</button><button class="btn ghost" type="button" data-act="putts" data-v="3">3 putts</button>` : ''}</div>
       <div class="pad-last">${row('Missed, if you want to note it', MISS.map(([v, l]) => b('padMiss', v, l, (p.m || '').includes(v))).join(''), 4)}${row('Penalty strokes', [['0', 'None'], ['1', '+1'], ['2', '+2']].map(([v, l]) => b('padPen', v, l, String(p.p || 0) === v)).join(''), 3)}</div>
       <div class="btnrow"><button class="btn ghost sm" type="button" data-act="rehit">OB or lost: re-hit</button>${n ? `<button class="btn ghost sm" type="button" data-act="undoShot">Undo last shot</button>` : ''}</div>
       <details class="help"><summary>How this works</summary><p class="sub">Say where the ball finished and how far it has left, then Save shot. ${geoOf(holeDef(h)) ? 'Marking the ball on the map fills in the distance for you. ' : ''}Tap Holed it when the shot goes in. Missed and Penalty are optional.</p>
@@ -2147,7 +2147,7 @@ function dock(r, hi, ha, quick, mapped) {
   const b = (act, v, label, on) => `<button type="button" class="qb" data-act="${act}" data-v="${esc(v)}" aria-pressed="${!!on}">${label}</button>`, grid = (k, inner) => `<div class="qg" style="--n:${k}">${inner}</div>`;
   if (S.ui.confirm === 'finish') return bar(`${openText(r)} Finish the round?`, line(big('dkFinish', 'Finish anyway', '', 'ghost') + big('dkKeep', 'Keep playing')));
   if (ha.done && ha.card && quickWrong(h)) return bar(quickWrong(h), line(big('qGo', `Check hole ${hi + 1}`)));
-  if (ha.done) { const sg = ha.card ? ha.sgTot : ha.sg.tot; return bar(`Hole ${hi + 1}: <b>${ha.score}</b>, ${scoreName(ha.score - h.par).toLowerCase()}${sg == null ? '' : `, ${fmt(sg)} strokes gained`}`, (!ha.card && h.ok == null ? `<div class="dk-q"><span>Right target, full commitment?</span>${b('qOk', 1, 'Yes', false)}${b('qOk', 0, 'No', false)}</div>` : '') + line((!openHoles(r).length ? big('toSum', 'Summary', '', 'ghost') : nx >= 0 && last ? big('dkFinish', 'Finish round', '', 'ghost') : '') + big('dkNext', nx < 0 ? (r.over ? 'Close the round' : 'Finish round') : `Hole ${nx + 1} ›`))); }
+  if (ha.done) { const sg = ha.card ? ha.sgTot : ha.sg.tot; return bar(`Hole ${hi + 1}: <b>${ha.score}</b>, ${scoreName(ha.score - h.par).toLowerCase()}${sg == null ? '' : `, ${fmt(sg)} strokes gained`}`, (!ha.card && h.ok == null && !r.over && r.date === today() ? `<div class="dk-q"><span>Right target, full commitment?</span>${b('qOk', 1, 'Yes', false)}${b('qOk', 0, 'No', false)}</div>` : '') + line((!openHoles(r).length ? big('toSum', 'Summary', '', 'ghost') : nx >= 0 && last ? big('dkFinish', 'Finish round', '', 'ghost') : '') + big('dkNext', nx < 0 ? (r.over ? 'Close the round' : 'Finish round') : `Hole ${nx + 1} ›`))); }
   if (quick) return bar(h.card ? 'This hole is not finished yet.' : 'When the hole is over:', line(big('qGo', `Log hole ${hi + 1}`)));
   const p = padFor(r, hi), st = startPos(h), d = pf(p.d), green = p.lie === 'grn', ago = p.g && p.gt ? Math.floor((Date.now() - p.gt) / 60000) : 0, noted = (p.p ? `, <b>+${p.p} penalty</b>` : '') + (ago >= 3 ? `, marked ${ago < 120 ? ago + ' minutes' : 'hours'} ago` : '');
   if (!p.g && !p.d) {
@@ -2286,7 +2286,7 @@ function vCardRound(r) {
   const a = E.analyzeRound(r, base(), opts());
   let out = `<div class="rhead"><button class="btn ghost sm" data-act="closeRound">‹ Rounds</button>
     <div class="rtitle"><b>${esc(roundName(r))}</b><span>${dateLabel(r.date)} · <em class="tag alt">${r.src === 'card' ? 'Scorecard' : 'TheGrint'}</em></span></div>
-    <div class="rsum"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)} thru ${a.done}` : ''}</span>${sgChip(a.all.n ? a.all.sg : null)}</div></div>`;
+    <div class="rsum"><span class="big num">${a.done ? a.score : '–'}</span><span class="sub">${a.done ? `${toPar(a.score - a.par)}${a.done < r.holes.length ? ` thru ${a.done}` : ''}` : ''}</span>${sgChip(a.all.n ? a.all.sg : null)}</div></div>`;
   out += `<section class="card">${tbl(['Hole','Par','Yards','Score','SG','Putts','Tee shot','Trouble'], r.holes.map((h, i) => {
     const x = a.holes[i], c = h.card || {};
     return [holeNo(r, i), h.par, h.yards || '–', `<b class="num">${x.score == null ? '–' : x.score}</b>`, x.sgTot == null ? '–' : sgChip(x.sgTot), c.p == null ? '–' : c.p,
@@ -2763,7 +2763,7 @@ function patternOf(k, d, mult = 1) {
 }
 const sideText = v => !v ? '0' : `${Math.abs(v)} ${v > 0 ? 'R' : 'L'}`;
 /** "9 R", "9r", "-9" and "4 left" typed as a usual miss: yards, right is plus. Null for anything else. */
-function readSide(t) { const m = /^\s*([-−]?)\s*(\d+(?:[.,]\d+)?)\s*(r|right|l|left)?\s*$/i.exec(String(t)); if (!m) return String(t).trim() === '' ? 0 : null; const v = Math.min(MOST.side, pf(m[2])), l = /^l/i.test(m[3] || '') || (!m[3] && !!m[1]); return Math.round(l ? -v : v) || 0; }
+function readSide(t) { t = String(t).replace(/^\s*(right|left|r|l)\s*(\d.*)$/i, '$2$1'); const m = /^\s*([-−]?)\s*(\d+(?:[.,]\d+)?)\s*(r|right|l|left)?\s*$/i.exec(String(t)); if (!m) return String(t).trim() === '' ? 0 : null; const v = Math.min(MOST.side, pf(m[2])), l = /^l/i.test(m[3] || '') || (!m[3] && !!m[1]); return Math.round(l ? -v : v) || 0; }
 const pctText = v => v >= 0.005 && v < 0.01 ? 'under 1%' : `${num(100 * v, 0)}%`;
 /** What can go wrong from an aim, in words: "8% in water, 2% out of bounds". */
 const riskText = p => [[p.w, 'in water'], [p.o, 'out of bounds'], [p.rec, 'in trees'], [p.snd, 'in sand']].filter(x => x[0] >= 0.005).map(x => `${pctText(x[0])} ${x[1]}`).join(', ');
@@ -3239,7 +3239,8 @@ function courseNews(b) {
     if (MAPS && SLMap.ok(c.loc) && !SLMap.ok(m.loc)) o.act.push(() => { m.loc = c.loc; });
     let other = m.name !== c.name;          // where both have a number the one here stays, and the course is named in card
     c.tees.forEach(t => {
-      const k = m.tees.find(z => z.name === t.name); if (!k) { o.tees++; o.act.push(() => { m.tees.push(t); }); return; }
+      const k = m.tees.find(z => z.name === t.name); if (!k && t.yards.some(y => y > 0) && m.tees.some(z => JSON.stringify(z.yards) === JSON.stringify(t.yards))) return;          // the same tee under another name
+      if (!k) { o.tees++; o.act.push(() => { m.tees.push(t); }); return; }
       t.yards.slice(0, m.holes.length).forEach((y, i) => { const v = +k.yards[i] || 0; if (!(y > 0) || v === y) return; if (v) other = true; else { o.nums++; o.act.push(() => { k.yards[i] = y; }); } });
     });
     m.holes.forEach((x, i) => { const y = c.holes[i]; if (!y) return; if (x.par !== y.par || (x.hcp && y.hcp && x.hcp !== y.hcp)) other = true; if (!x.hcp && y.hcp) { o.nums++; o.act.push(() => { x.hcp = y.hcp; }); } });
@@ -3368,7 +3369,7 @@ function aimBar(a) {
   else t += ` Pattern: ± ${num(a.sx, 0)} yds left-right, ± ${num(a.sy, 0)} long-short${Math.abs(a.side) >= 0.5 ? `, sitting ${yds(Math.abs(a.side))} ${a.side > 0 ? 'right' : 'left'} of the aim` : ''}.`;
   return `<div class="aimbar"><p class="reco">${t}</p>
     <div class="btnrow"><label class="f inline">Club<select id="aim-club" data-ch="aimClub">${bag.map(k => opt(k.id, k.name + (k.id === a.auto.id ? ' (suggested)' : ''), a.club.id)).join('')}</select></label>
-    ${a.moved ? `<button type="button" class="btn ghost sm" data-act="aimBest">${a.inReach ? 'Best spot' : 'Reset aim'}</button>` : ''}${a.teeShot ? `<button type="button" class="btn ghost sm" data-act="aimSave">Save as this hole's plan</button>` : ''}</div>
+    ${a.moved ? `<button type="button" class="btn ghost sm" data-act="aimBest">${a.inReach ? 'Best spot' : 'Reset aim'}</button>` : ''}${a.teeShot ? `<button type="button" class="btn ghost sm" data-act="aimSave">${planEmpty((holeDef(curHole()) || {}).plan) ? "Save as this hole's plan" : 'Save over the plan'}</button>` : ''}</div>
     <p class="sub" id="mapNote">Drag the cross, or tap the photo, to move the aim. Solid ring: about 2 shots in 3 finish inside it. Dashed ring: 19 in 20. Turn Aim off to mark the ball.</p></div>`;
 }
 /** One entry per hole: a tap on the photo measures to that spot. Nothing is saved. */
@@ -3458,7 +3459,7 @@ function setBall(ll, soft, gps) {
   const d = SLMap.dist(ll, pinOf(h, geo));
   if (p.lieOwn ? p.lie === 'grn' : SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }          // the lie the golfer tapped is his word: a position a few yards off never changes it
   else { const z = p.lieOwn ? '' : lieAt(ll, geo); if (z) p.lie = z; else if (p.lie === 'grn' || p.lieA) p.lie = 'fwy'; p.lieA = z ? 1 : 0; p.d = String(Math.max(1, Math.round(d))); p.gft = 0; }
-  if (gps || SLMap.fresh()) guessClub(r, h, p);          // a tap on the photo without a GPS position does not say that the ball has been hit: the club is then filled in when the shot is saved
+  if (gps || (h.shots.length && SLMap.fresh())) guessClub(r, h, p);          // a tap on the photo without a GPS position does not say that the ball has been hit, and on the tee he may stand far from the T: the club is then filled in when the shot is saved
   render(); const box = $('#pad-d'); if (box && box === document.activeElement) box.select();          // the cursor was in the box: what is typed next takes the place of this number
 }
 /** The phone goes away while a pin is still being checked. Waiting on would mark the place where it wakes up, so the position it had is taken, and the app says how old it was. */
@@ -3584,7 +3585,7 @@ function mountMap() {
 function sizePhoto(slot) {
   const wrap = slot.parentNode, bar = $('#dock'), tabs = $('#tabs'); if (!bar || getComputedStyle(bar).position !== 'fixed') return;
   const top = wrap.getBoundingClientRect().top + window.scrollY, room = window.innerHeight - tabs.offsetHeight - 96 - top - 6;          // 96: the bar with one row of buttons
-  wrap.style.height = `${Math.round(Math.max(180, Math.min(480, room)))}px`; wrap.style.height = `clamp(180px, calc(100svh - ${Math.round(tabs.offsetHeight + 102 + top)}px), 480px)`;          // svh: the height while Safari's bars show. It stays the same when they fold away, so the page does not move under the thumb. A phone that does not know it keeps the first line
+  wrap.style.height = `${Math.round(Math.max(156, Math.min(480, room)))}px`; wrap.style.height = `clamp(156px, calc(100svh - ${Math.round(tabs.offsetHeight + 102 + top)}px), 480px)`;          // svh: the height while Safari's bars show. It stays the same when they fold away, so the page does not move under the thumb. A phone that does not know it keeps the first line
 }
 if (MAPS) SLMap.onGps(() => liveMap());
 const hintSeen = () => { try { return localStorage.getItem('strokeLedger.hint') === '1'; } catch (e) { return true; } };

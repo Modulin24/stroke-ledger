@@ -116,7 +116,7 @@ let fails = 0;
   d = await t.data();
   t.ok(d.rounds.g1.holes[0].card.s === 7 && d.rounds.g2.holes[0].card.s === 6 && d.settings.bag[0].carry === 255, 'a round in both keeps the version changed last, and your own bag stays', [d.rounds.g1.holes[0].card.s, d.rounds.g2.holes[0].card.s, d.settings.bag[0].carry]);
   await p.fill('#backup', JSON.stringify(later)); await p.click('button[data-act=ask][data-v=restore]');
-  t.ok(/change nothing: one round is different, and the one here was changed later/.test(await t.text('#bkChoice')) && /holds a different bag/.test(await t.text('#bkChoice')), 'loading it a second time changes nothing, and it says what is different', await t.text('#bkChoice'));
+  t.ok(/change nothing: one round is different, and the one here stays, because it was changed later or has more finished holes/.test(await t.text('#bkChoice')) && /holds a different bag/.test(await t.text('#bkChoice')), 'loading it a second time changes nothing, and it says what is different', await t.text('#bkChoice'));
   await p.click('button[data-act=restore]');
   d = await t.data();
   t.ok(Object.keys(d.rounds).sort().join() === 'g1,g2' && d.settings.bag[0].carry === 260, 'Replace everything still puts the file in place of what is here', Object.keys(d.rounds));

@@ -35,7 +35,7 @@ let fails = 0;
   t.ok((await pressed()).length === 0 && await tag() === '' && await aimBtn() === 0, 'from 150 yards: no club suggested, no Aim', await pressed());
   const back = await p.evaluate(g => { const c = SLMap.centroid(g.g); return SLMap.r6(SLMap.dest(c, SLMap.bearing(c, g.t), 30)); }, geo[0]);
   await t.tapMap(back);
-  t.ok((await pressed()).join() === '8i' && await tag() === 'Guess', 'ball marked on the photo: the club is guessed from the distance it was hit from (150: 8-iron)', [await pressed(), await tag()]);
+  t.ok((await pressed()).length === 0 && await tag() === '', 'ball marked on the photo without a GPS position: that may be the target of a shot still to come, so no club is named', [await pressed(), await tag()]);
   await p.click('button[data-act=clearBall]');
   t.ok((await pressed()).length === 0, 'taking the mark away takes the guess away');
   await t.tapMap(back); await p.click('button[data-act=padClub][data-v="7i"]');

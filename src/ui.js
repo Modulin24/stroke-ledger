@@ -384,7 +384,7 @@ const POST_SEG = [['1', 'Counts for handicap'], ['0', "Doesn't count"]];
 const POST_ON = 'Distances and your hole plans, but no club or aim advice until the round is over (Rule 4.3a).';
 const POST_OFF = 'The app suggests a club and the Aim tool is on. Do not post a score played with them.';
 const postPref = () => { try { return localStorage.getItem(POST_K) !== '0'; } catch (e) { return true; } };          // the kind of round chosen last on this device
-/** True for a round that counts and is being played today. A round from another day, an example and practice mode are free to show everything. */
+/** True for a round that counts and is being played today, in practice mode too: advice looked up there would be advice on the hole he is playing. A round from another day, an example and a round begun in practice mode are free to show everything. */
 const liveRound = r => !!r && !r.example && !isCardRound(r) && r.post !== false && !r.over && r.date === today() && (r.holes || []).some(h => !h.done);
 /** The round that keeps aim advice off elsewhere in the app: one that counts, with shots in it, not finished. */
 const roundOn = () => Object.values(S.rounds).find(r => liveRound(r) && hasPlay(r)) || null;
@@ -408,7 +408,7 @@ function vRoundList() {
   else h += bagNudge();
   if (S.ui.newer) h += `<div class="note maphint okn" id="newer"><span><b>A new version of the app is ready.</b> Your rounds stay as they are.</span><button type="button" class="btn sm" data-act="newer">Open it</button></div>`;
   if (S.ui.storing) h += `<p class="note" id="storing" role="status">${S.ui.storing === 2 ? '<b>The app is not stored on this phone yet,</b> so it does not open without a signal. Open it again where the signal is good.' : '<b>Storing the app on this phone.</b> Keep it open for a moment while you have a signal. After that it opens without one.'}</p>`;
-  const going = resumeCard(); if (renamed && !going) h += namedNote();
+  const going = resumeCard(); if (renamed && !going && !badText()) h += namedNote();
   h += going + backupNag();
   if (!cs.length) {
     h += `<section class="card"><h2 class="h2">New round</h2><p class="empty">${S.sync.state === 'loading' || S.sync.state === 'starting' ? 'Loading your courses.' : 'Add a course first. Each course needs a par and a yardage for every hole.'}</p><div class="btnrow"><button class="btn" data-act="go" data-view="courses">Go to Courses</button></div></section>`;
@@ -504,7 +504,7 @@ function giveBack(s, was) {
   const p = padFor(r, S.ui.hole), again = was && s.p && was.lie === s.lie && +was.d === +s.d;          // a ball hit again after out of bounds finished nowhere
   if (s.c) { p.c = s.c; p.cAuto = false; p.own = 1; } if (s.m) p.m = s.m; if (s.p && !again) p.p = Math.min(2, s.p);
   if (!h.shots.length && +s.d > 0) { p.d0 = String(s.d); if (+s.d !== startPos(h).d) p.d0t = 1; }
-  if (was && !again && was.d > 0) { p.lie = was.lie; if (!SLMapOk(was.g)) p.lieOwn = 1; p.d = String(was.d); if (SLMapOk(was.g)) { p.g = was.g; p.gps = 1; } }
+  if (was && !again && was.d > 0) { p.lie = was.lie; const geo = geoOf(holeDef(h)); if (!SLMapOk(was.g) || (geo && was.lie !== 'grn' && was.lie !== (lieAt(was.g, geo) || 'fwy'))) p.lieOwn = 1; p.d = String(was.d); if (SLMapOk(was.g)) { p.g = was.g; p.gps = 1; } }
 }
 const SLMapOk = g => typeof SLMap !== 'undefined' && SLMap.ok(g);
 /** The next hole with no score, going on past the last one: a round can start on the 10th. -1 when every hole has one. */
@@ -522,7 +522,7 @@ function onward(r, hi) {
 /** The ball is marked where this shot starts from: it has not been played yet, and a club would be advice. */
 const notYet = (h, p) => { const geo = p.g && geoOf(holeDef(h)); if (!geo) return false; const st = startPos(h), tee = st.lie === 'tee', a = tee ? teeOf(h, geo) : spotOf(h, geo); return (!!a && SLMap.dist(p.g, a) < (tee ? 60 : Math.max(8, Math.min(20, 0.3 * st.d)))) || ((tee || !a) && st.d > 0 && SLMap.dist(p.g, pinOf(h, geo)) > 0.7 * st.d); };
 /** The GPS says he still stands where this shot is played from: it has not been hit, wherever he has tapped on the photo. */
-const standing = h => { const fx = MAPS && SLMap.fresh(), geo = fx && geoOf(holeDef(h)); if (!geo) return false; const st = startPos(h), a = h.shots.length ? spotOf(h, geo) : teeOf(h, geo); return a ? SLMap.dist(fx.ll, a) < Math.max(8, Math.min(25, 0.3 * st.d)) : st.d > 0 && Math.abs(SLMap.dist(fx.ll, pinOf(h, geo)) - st.d) < Math.min(20, 0.3 * st.d); };
+const standing = h => { const fx = MAPS && SLMap.fresh(), geo = fx && geoOf(holeDef(h)); if (!geo) return false; const st = startPos(h), a = h.shots.length ? spotOf(h, geo) : teeOf(h, geo); return a ? SLMap.dist(fx.ll, a) < Math.max(8, Math.min(h.shots.length ? 25 : 60, 0.3 * st.d)) : st.d > 0 && Math.abs(SLMap.dist(fx.ll, pinOf(h, geo)) - st.d) < Math.min(20, 0.3 * st.d); };
 function guessClub(r, h, p) { if (!p.c && !p.own && liveRound(r) && !notYet(h, p) && !standing(h)) { p.c = suggestClub(r, h, startPos(h), p.d0, true); p.cAuto = p.after = !!p.c; } }
 /** A par 3 whose yardage changed (tee or flag moved): pick the club again, unless the golfer already chose one. */
 function resuggest(h, p) { if (p && p.cAuto && !p.after && !h.shots.length) { p.c = suggestClub(curRound(), h, startPos(h), p.d0); p.cAuto = !!p.c; } }
@@ -1111,11 +1111,11 @@ function penaltyCard(rs, G) {
     q.plays++; q.pens += x.pens; q.over += x.over; q.O += s.split('O').length - 1; q.W += s.split('W').length - 1; t.n++; t.over += x.over;
   });
   const all = Object.values(m).filter(q => q.pens).sort((a, b) => b.pens - a.pens || a.plays - b.plays), top = all.slice(0, 6); if (!all.length) return '';
-  const n = (k, u) => `${k} ${u}${k === 1 ? '' : 's'}`, name = q => `${(courseById(q.cid) || { name:'Course' }).name} ${q.n}`, sum = k => all.reduce((t, q) => t + q[k], 0), other = sum('pens') - sum('O') - sum('W'), part = top.reduce((t, q) => t + q.pens, 0);
-  const blind = MAPS && top.find(q => { const c = courseById(q.cid), x = c && c.holes[q.n - 1], g = x && geoOf(x); return q.O >= 2 && g && !hazOf(g).some(z => z.k === 'o'); });
+  const n = (k, u) => `${k} ${u}${k === 1 ? '' : 's'}`, name = q => `${(courseById(q.cid) || rs.flatMap(r => r.segs || []).find(s => s.courseId === q.cid) || {}).name || 'Course'} ${q.n}`, sum = k => all.reduce((t, q) => t + q[k], 0), other = sum('pens') - sum('O') - sum('W'), part = top.reduce((t, q) => t + q.pens, 0);
+  const blind = MAPS && top.find(q => { const c = courseById(q.cid), x = c && c.holes[q.n - 1], g = x && geoOf(x); return q.O >= 2 && g && SLMap.ok(g.t) && !hazOf(g).some(z => z.k === 'o'); }), some = blind && hazOf(courseById(blind.cid).holes[blind.n - 1].geo).length;
   return `<section class="card" id="penCard"><h2 class="h2">Where the penalties come from</h2><p>${n(sum('pens'), 'penalty stroke')} on ${n(all.length, 'different hole')}${all.length > 6 ? `, and ${part} of them on the 6 below` : ''}. A hole with a penalty averages ${fmt(w.over / w.n, 1)} to par${o.n ? `, one without ${fmt(o.over / o.n, 1)}` : ''}.</p>
-    ${tbl(['Hole', 'Plays', 'OB', 'Water', 'Other', 'Par'], top.map(q => [`<button type="button" class="chip" data-act="penHole" data-cid="${esc(q.cid)}" data-n="${q.n}">${esc(name(q))}</button>`, q.plays, q.O || '–', q.W || '–', q.pens - q.O - q.W || '–', fmt(q.over / q.plays, 1)]))}
-    <p class="sub">Tap a hole to plan it. Par: your average against it.${other ? ' Other: a drop, or a penalty with no kind noted.' : ''}${blind ? ` The app does not know where out of bounds is on ${esc(name(blind))}. Open it, tap Draw water, trees, OB, then Boundary line: two taps, and the plan takes it into account.` : ''}</p></section>`;
+    ${tbl(['Hole', 'Plays', 'OB', 'Water', 'Other', 'Par'], top.map(q => [!courseById(q.cid) ? esc(name(q)) : `<button type="button" class="chip" data-act="penHole" data-cid="${esc(q.cid)}" data-n="${q.n}">${esc(name(q))}</button>`, q.plays, q.O || '–', q.W || '–', q.pens - q.O - q.W || '–', fmt(q.over / q.plays, 1)]))}
+    <p class="sub">Tap a hole to plan it. Par: your average against it.${other ? ' Other: a drop, or a penalty with no kind noted.' : ''}${blind ? ` The app does not know where out of bounds is on ${esc(name(blind))}. Open it, tap ${some ? 'Change the outlines' : 'Draw water, trees, OB'}, then Boundary line: two taps, and the plan takes it into account.` : ''}</p></section>`;
 }
 function decisionCard(G) {
   const d = G.hs.filter(x => x.ok != null && x.sg != null), y = d.filter(x => x.ok), n = d.filter(x => !x.ok); if (!d.length) return '';
@@ -1736,7 +1736,7 @@ const planEmpty = p => !p || !(p.club || p.aim || p.avoid || p.notes || p.ag);
 /** What a backup knows about the courses on this device that is missing here, or was changed later there. Each comes with the change itself, so that what is announced and what is done cannot differ.
     up is when a plan or a map was last edited by hand. Plans and maps from before December 2026 carry none, and never win over one that is here. */
 function courseNews(b) {
-  const o = { plans:0, maps:0, lines:0, tees:0, nums:0, card:[], act:[] }, later = (y, x) => ((y && y.up) || 0) > ((x && x.up) || 0), has = g => !!g && !!(g.t || (g.g || []).length), hz = g => ((g && g.h) || []).length;
+  const o = { plans:0, maps:0, lines:0, tees:0, nums:0, other:0, card:[], act:[] }, drawn = g => (g && g.hu) || 0, PL = ['club', 'aim', 'avoid', 'notes', 'ag'], later = (y, x) => ((y && y.up) || 0) > ((x && x.up) || 0), has = g => !!g && !!(g.t || (g.g || []).length), hz = g => ((g && g.h) || []).length;
   const differ = (y, x, ks) => ks.some(k => JSON.stringify(y[k] || '') !== JSON.stringify(x[k] || ''));
   b.courses.list.forEach(c => {
     const m = courseById(c.id); if (!m) return;
@@ -1751,9 +1751,12 @@ function courseNews(b) {
     m.holes.forEach((x, i) => {
       const y = c.holes[i]; if (!y) return; const gx = x.geo, gy = y.geo;
       // a hole he mapped himself on the other device goes before the pins that come with the app
-      if (has(gy) && (!has(gx) || ((later(gy, gx) || (gy.u && !gx.u)) && differ(gy, gx, ['t', 'g', 'h'])))) { o.maps++; o.act.push(() => { x.geo = gy; }); }
-      else if (has(gy) && hz(gy) && !hz(gx) && !later(gx, gy)) { o.lines++; o.act.push(() => { x.geo = Object.assign({}, gx, { h:gy.h, u:1, hb:1 }, gy.up ? { up:gy.up } : {}); }); }          // his own: the map that comes with the app must not take the place of a hole he has drawn on
-      if (!planEmpty(y.plan) && (planEmpty(x.plan) ? !later(x.plan, y.plan) : later(y.plan, x.plan) && differ(y.plan, x.plan, ['club', 'aim', 'avoid', 'notes', 'ag']))) { o.plans++; o.act.push(() => { x.plan = y.plan; }); }
+      // tee and green go by when they were changed last (up), the hazards by when they were drawn last (hu): a pin moved later there does not take away what was drawn later here
+      const mine = has(gx) && (drawn(gx) > drawn(gy) || (drawn(gx) === drawn(gy) && gx.u && hz(gx) && !hz(gy))), gz = mine ? Object.assign({}, gy, { h:gx.h, hu:gx.hu, u:1, hb:1 }) : gy;
+      if (has(gy) && (!has(gx) || ((later(gy, gx) || (gy.u && !gx.u)) && differ(gz, gx, ['t', 'g', 'h'])))) { o.maps++; o.act.push(() => { x.geo = mine ? Object.assign(gz, { up:Date.now() }) : gy; }); }
+      else if (has(gy) && differ(gy, gx, ['h']) && (drawn(gy) > drawn(gx) || (hz(gy) && !hz(gx) && drawn(gy) === drawn(gx)))) { o.lines++; o.act.push(() => { x.geo = Object.assign({}, gx, { h:gy.h, hu:gy.hu, u:1, hb:1, up:Date.now() }); }); }          // his own: the map that comes with the app must not take the place of a hole he has drawn on
+      if (planEmpty(x.plan) ? !planEmpty(y.plan) && !later(x.plan, y.plan) : later(y.plan, x.plan) && differ(y.plan, x.plan, PL)) { o.plans++; o.act.push(() => { const own = (x.plan || {}).notes; x.plan = y.plan; if (own && !x.plan.notes) { x.plan.notes = own; x.plan.up = Date.now(); } }); }          // a plan cleared later there is cleared here too; notes written here are never lost
+      else if (!planEmpty(y.plan) && !planEmpty(x.plan) && differ(y.plan, x.plan, PL)) o.other++;
     });
   });
   return o;
@@ -1769,7 +1772,7 @@ function backupPlan(b) {
     else if (t && onDay(o.here, r.date) >= fin(r)) o.same++;
     else if (!m) o.add.push(r); else if (roundSig(m) === roundSig(r)) o.same++; else if ((r.updatedAt || 0) > (m.updatedAt || 0) && fin(r) >= fin(m)) o.newer.push(r); else { o.keep++; if (fin(r) > fin(m)) o.fuller.push([m.date, fin(r), fin(m)]); }
   });
-  o.news = courseNews(b); o.bags = !o.bag && !bagIsStandard(b.settings.bag) && JSON.stringify(b.settings.bag) !== JSON.stringify(S.settings.bag);          // bags: the file has another bag than this device
+  o.news = courseNews(b); o.bags = !o.bag && !bagIsStandard(b.settings.bag) && JSON.stringify(b.settings.bag) !== JSON.stringify(normSettings({ bag:S.settings.bag }).bag);          // bags: the file has another bag than this device
   o.swap = o.swap.filter((id, i) => o.swap.indexOf(id) === i && onDay(o.add.filter(r => !isCardRound(r)), S.rounds[id].date) >= fin(S.rounds[id]));          // never a hole less: a scorecard goes only when what takes its place has all its holes
   return o;
 }
@@ -1780,7 +1783,7 @@ function restoreChoice() {
   const w = o.news, brings = [w.plans && n(w.plans, 'hole plan'), w.maps && `the map of ${n(w.maps, 'hole')}`, w.lines && `the hazards drawn on ${n(w.lines, 'hole')}`, w.tees && n(w.tees, 'tee')].filter(Boolean);
   const will = [adds.length && `add ${adds.join(' and ')}`, brings.length && `bring ${brings.join(', ').replace(/, ([^,]*)$/, ' and $1')} that ${w.plans + w.maps + w.lines + w.tees === 1 ? 'is' : 'are'} missing or older here`, w.nums && `fill in ${n(w.nums, 'blank number')} on your scorecards`, o.swap.length && `put the shots of ${n(o.swap.length, 'round')} in place of the scorecard`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
   return `<div class="note bknag" id="bkChoice"><p>The backup holds <b>${n(o.file.length, 'round')}</b>${ds.length ? ` (${dateLabel(ds[0])} to ${dateLabel(ds[ds.length - 1])})` : ''} and ${n(b.courses.list.length, 'course')}. This device has ${n(o.here.length, 'round')}.</p>
-    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : `change nothing: ${o.keep ? `${o.keep === 1 ? 'one round is different, and the one here was changed later' : `${o.keep} rounds are different, and the ones here were changed later`}` : 'everything in it is already here'}`}. ${o.fuller.map(f => `The round of ${dateLabel(f[0])} has ${n(f[1], 'finished hole')} in the file and ${f[2]} here. To take the one in the file, delete it here first. `).join('')}${o.swap.length ? 'Nothing else' : 'Nothing'} on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.${w.card.length ? ` The scorecard of ${esc(w.card.join(', '))} is different in the file. The one here stays.` : ''}${o.bags ? ' The file holds a different bag. To take that one too, tap <b>Add, and use its bag</b>.' : ''}</p>
+    <p><b>Add to what is here</b> will ${will.length ? will.join(', ') : `change nothing: ${o.keep ? `${o.keep === 1 ? 'one round is different, and the one here stays, because it was changed later or has more finished holes' : `${o.keep} rounds are different, and the ones here stay, because they were changed later or have more finished holes`}` : w.other ? 'nothing in it is newer than what is here' : 'everything in it is already here'}`}. ${o.fuller.map(f => `The round of ${dateLabel(f[0])} has ${n(f[1], 'finished hole')} in the file and ${f[2]} here. To take the one in the file, delete it here first. `).join('')}${w.other ? `${n(w.other, 'hole plan')} in the file ${w.other === 1 ? 'is' : 'are'} not the same as here: yours ${w.other === 1 ? 'stays' : 'stay'}. ` : ''}${o.swap.length ? 'No other round' : 'No round'} or course on this device is removed${o.bag ? '' : ', and your bag stays as it is'}.${w.card.length ? ` The scorecard of ${esc(w.card.join(', '))} is different in the file. The one here stays.` : ''}${o.bags ? ' The file holds a different bag. To take that one too, tap <b>Add, and use its bag</b>.' : ''}</p>
     <p><b>Replace everything</b> puts the backup in place of the courses, rounds, bag and settings on this device.${lost ? ` <b>${n(lost, 'round')} on this device ${lost === 1 ? 'is' : 'are'} not in the file and will be deleted for good.</b>` : ''}</p>
     <div class="btnrow"><button class="btn sm" data-act="mergeBackup">Add to what is here</button>${o.bags ? '<button class="btn sm ghost" data-act="mergeBackup" data-bag="1">Add, and use its bag</button>' : ''}<button class="btn sm ghost danger" data-act="restore">Replace everything</button><button class="btn sm ghost" data-act="cancel">Cancel</button></div></div>`;
 }
@@ -1852,7 +1855,7 @@ function aimState(r, hi, geo) {
   } else {
     const d = Math.min(reach(k), Math.max(20, toPin - 20));
     if (haz.length) res = SLMap.bestLine(Object.assign(o, { d }, patternOf(k, d, mult)));          // with outlines drawn, a shot that cannot reach the green has a best line too
-    if (!pt) pt = (teeShot && SLMap.ok(plan.ag)) ? plan.ag : res ? res.pt : SLMap.r6(SLMap.dest(from, SLMap.bearing(from, c), d));
+    if (!pt) pt = (teeShot && SLMap.ok(plan.ag) && (!plan.club || plan.club === k.id)) ? plan.ag : res ? res.pt : SLMap.r6(SLMap.dest(from, SLMap.bearing(from, c), d));
   }
   const { sx, sy, side } = patternOf(k, SLMap.dist(from, pt), mult), at = res ? res.score(pt) : null;
   return { from, pt, sx, sy, side, club:k, auto, lie, teeShot, inReach, d:SLMap.dist(from, pt), left:SLMap.dist(pt, pin), toPin, res, at, isBest: !!res && SLMap.dist(pt, res.pt) < 1.5, moved: SLMap.ok(a.pt) };
@@ -1956,7 +1959,7 @@ function setBall(ll, soft, gps) {
   const d = SLMap.dist(ll, pinOf(h, geo));
   if (p.lieOwn ? p.lie === 'grn' : SLMap.inPoly(ll, geo.g)) { p.lie = 'grn'; p.d = ''; p.gft = Math.max(1, Math.round(d * 3)); }          // the lie the golfer tapped is his word: a position a few yards off never changes it
   else { const z = p.lieOwn ? '' : lieAt(ll, geo); if (z) p.lie = z; else if (p.lie === 'grn' || p.lieA) p.lie = 'fwy'; p.lieA = z ? 1 : 0; p.d = String(Math.max(1, Math.round(d))); p.gft = 0; }
-  guessClub(r, h, p);
+  if (gps || SLMap.fresh()) guessClub(r, h, p);          // a tap on the photo without a GPS position does not say that the ball has been hit: the club is then filled in when the shot is saved
   render(); const box = $('#pad-d'); if (box && box === document.activeElement) box.select();          // the cursor was in the box: what is typed next takes the place of this number
 }
 /** The phone goes away while a pin is still being checked. Waiting on would mark the place where it wakes up, so the position it had is taken, and the app says how old it was. */
@@ -2017,9 +2020,9 @@ function editModel() {
 }
 function editChange(fn) {
   const e = editHole(); if (!e) return;
-  const geo = e.x.geo = Object.assign({ t:null, g:[] }, e.x.geo || {}); geo.g = geo.g || [];
-  (e.ed.hist = e.ed.hist || []).push(JSON.stringify([geo.t, geo.g, geo.h || null, e.ed.hz == null ? null : e.ed.hz, geo.u || 0])); if (e.ed.hist.length > 40) e.ed.hist.shift();
-  fn(geo, e); geo.u = geo.hb = 1; geo.up = Date.now();
+  const geo = e.x.geo = Object.assign({ t:null, g:[] }, e.x.geo || {}), h0 = JSON.stringify(hazOf(geo)); geo.g = geo.g || [];
+  (e.ed.hist = e.ed.hist || []).push(JSON.stringify([geo.t, geo.g, geo.h || null, e.ed.hz == null ? null : e.ed.hz, geo.u || 0, geo.up || 0, geo.hu || 0])); if (e.ed.hist.length > 40) e.ed.hist.shift();
+  fn(geo, e); geo.u = geo.hb = 1; geo.up = Date.now(); if (JSON.stringify(hazOf(geo)) !== h0) geo.hu = geo.up;          // up: when the hole was changed last. hu: when its hazards were
   if (!SLMap.ok(e.c.loc)) e.c.loc = geo.t || geo.g[0] || null;
   touchCourses(); render();
 }
@@ -2027,7 +2030,7 @@ function editChange(fn) {
 function dropBits() {
   const e = editHole(), h = e && e.x.geo && e.x.geo.h; if (!h) return;
   const keep = h.filter(z => z && z.p && z.p.length >= 3); if (keep.length === h.length) return;
-  if (keep.length) e.x.geo.h = keep; else delete e.x.geo.h; e.x.geo.up = Date.now(); touchCourses();
+  if (keep.length) e.x.geo.h = keep; else delete e.x.geo.h; touchCourses();
 }
 /** A boundary: the golfer taps the line (ln), and the ground beyond it (p) is out of bounds. Everything that reads outlines reads p. */
 const beyond = (z, geo, ln) => { z.ln = ln.map(SLMap.r6); z.p = SLMap.band(z.ln, geo.t, geo.g, z.fl); };
@@ -2274,7 +2277,7 @@ function backupFacts() {
     : persistState === 'no' ? "This device may clear the app's data if it runs short of space. A backup file is the only copy that survives that." : '';
   return `<p class="sub" id="bkFacts">${t ? `Last backup file from this device: ${dateLabel(ymd(t))} (${agoText(t)}).` : 'No backup file saved from this device yet.'} ${st}</p>`;
 }
-const mapText = () => JSON.stringify({ app:'stroke-ledger-map', v:2, courses: S.courses.list.filter(c => c.holes.some(x => x.geo && (x.geo.t || (x.geo.g || []).length))).map(c => ({ id:c.id, name:c.name, loc:c.loc || null, holes:c.holes.map(x => x.geo ? Object.assign({ t:x.geo.t || null, g:x.geo.g || [] }, x.geo.u ? { u:1 } : {}, hazOf(x.geo).length ? { h:hazOf(x.geo) } : {}) : null) })) });
+const mapText = () => JSON.stringify({ app:'stroke-ledger-map', v:2, courses: S.courses.list.filter(c => c.holes.some(x => x.geo && (x.geo.t || (x.geo.g || []).length))).map(c => ({ id:c.id, name:c.name, loc:c.loc || null, holes:c.holes.map(x => x.geo ? Object.assign({ t:x.geo.t || null, g:x.geo.g || [] }, x.geo.u ? { u:1 } : {}, x.geo.up ? { up:x.geo.up } : {}, x.geo.hu ? { hu:x.geo.hu } : {}, hazOf(x.geo).length ? { h:hazOf(x.geo) } : {}) : null) })) });
 const cleanHaz = h => objs(h).map(z => { const pts = (a, n) => (Array.isArray(a) ? a : []).filter(SLMap.ok).slice(0, n).map(SLMap.r6), ln = pts(z.ln, 30); return Object.assign({ k:String(z.k), p:pts(z.p, 62) }, ln.length > 1 ? { ln } : {}, z.fl ? { fl:1 } : {}); }).filter(SLMap.okHaz);
 function loadMapText(txt) {
   const j = JSON.parse(txt); if (!j || j.app !== 'stroke-ledger-map' || !Array.isArray(j.courses)) throw new Error('x');
@@ -2284,7 +2287,9 @@ function loadMapText(txt) {
     let n = 0;
     (fc.holes || []).forEach((g, i) => { const x = c.holes[i]; if (!x || !g) return; const t = SLMap.ok(g.t) ? SLMap.r6(g.t) : null, gg = (g.g || []).filter(SLMap.ok).map(SLMap.r6); if (!t && !gg.length) return;
       const b0 = (((window.SL_GEO || {}).courses || {})[c.id] || { holes:[] }).holes[i], theirs = j.v >= 2 ? !!g.u : !b0 || JSON.stringify([t, gg]) !== JSON.stringify([b0.t || null, b0.g]) || cleanHaz(g.h).length > cleanHaz(b0.h).length; if (!theirs && geoOf(x)) return;          // the pins that come with the app are here already, and never go over a hole the golfer mapped
-      const h = cleanHaz(g.h), old = x.geo || {}, had = old.h; if (old.u && geoOf(x)) over++; x.geo = { t:t || (SLMap.ok(old.t) ? old.t : null), g: gg.length >= 3 || !(old.g || []).length ? gg : old.g, u:1, hb:1, up:Date.now() }; if (h.length) x.geo.h = h; else if (had) x.geo.h = had; hz += h.length; n++; });          // a file without outlines leaves the ones already drawn
+      const h = cleanHaz(g.h), old = x.geo || {}, use = h.length ? h : old.h || [], t1 = t || (SLMap.ok(old.t) ? old.t : null), g1 = gg.length >= 3 || !(old.g || []).length ? gg : old.g; hz += h.length; n++;          // a file without outlines leaves the ones already drawn
+      if (old.u && JSON.stringify([old.t || null, old.g || [], cleanHaz(old.h)]) === JSON.stringify([t1, g1, cleanHaz(use)])) return;          // the same here: it keeps its date, or it would win over a later one on another device
+      if (old.u && geoOf(x)) over++; const at = nz(g.up) || Date.now(), hu = h.length ? nz(g.hu) || at : old.hu; x.geo = Object.assign({ t:t1, g:g1, u:1, hb:1, up:at }, hu ? { hu } : {}, use.length ? { h:use } : {}); });
     if (n) { cs++; holes += n; if (SLMap.ok(fc.loc) && !SLMap.ok(c.loc)) c.loc = fc.loc; }
   });
   if (holes) touchCourses();
@@ -2453,7 +2458,7 @@ const ACT = {
   statRange: el => { S.ui.statRange = el.dataset.v; render(); },
   trend: el => { S.ui.trend = el.dataset.v; render(); },
   course: el => { S.ui.courseId = el.dataset.id; S.ui.openHole = null; S.ui.editCard = false; S.ui.confirm = null; render(); },
-  editCard: () => { S.ui.editCard = !S.ui.editCard; S.ui.confirm = null; render(); },
+  editCard: () => { S.ui.cardErr = ''; S.ui.editCard = !S.ui.editCard; S.ui.confirm = null; render(); },
   openHole: el => { const n = +el.dataset.n; S.ui.openHole = S.ui.openHole === n ? null : n; render(); },
   addTee: () => { const c = curCourse(); c.tees.push({ name:freeTee(c, 'Tee ' + (c.tees.length + 1)), yards: c.holes.map(() => 0) }); touchCourses(); render(); },
   delTee: () => { const c = curCourse(); if (c.tees.length > 1) { const t = c.tees.pop(); if (c.defaultTee === t.name) c.defaultTee = c.tees[0].name; S.ui.confirm = null; touchCourses(); render(); } },
@@ -2600,11 +2605,11 @@ const CH = {
   edD: el => { const i = +el.dataset.i, v = pf(el.value), t = finishRef(i), bad = t && tooFar(v, t.lie); S.ui.edNote = bad ? { h:curHole(), i, t:bad } : null; if (t && v > 0 && !bad) { t.d = v; delete t.u; const h = curHole(), p = S.ui.pad; if (t === h.next && p) { if (!padWorth(p)) S.ui.pad = null; else if (p.cAuto && !p.own) { p.c = suggestClub(curRound(), h, startPos(h), p.d0, p.after); p.cAuto = !!p.c; } } touchRound(S.ui.roundId); } render(); },
   edD0: el => { const v = pf(el.value), h = curHole(), s = h.shots[0]; if (s && v > 0 && v <= MOST.len) { s.d = v; if (h.yt) typedYards(h, Math.round(v)); else if (+h.yards > 0) { if (Math.round(v) === +h.yards) delete h.ty; else h.ty = Math.round(v); } touchRound(S.ui.roundId); } render(); },
   roundNotes: el => { const r = curRound(); if (r) { r.notes = el.value; touchRound(r.id); } },
-  rDate: el => { const r = curRound(), v = el.value; if (r && !liveRound(r) && /^\d{4}-\d\d-\d\d$/.test(v) && v <= today()) { r.date = v; r.dated = 1; touchRound(r.id); } render(); },          // not while a round that counts is being played: another date would switch the advice on
+  rDate: el => { const r = curRound(), v = el.value; if (r && !liveRound(r) && /^\d{4}-\d\d-\d\d$/.test(v) && v <= today()) { r.date = v; r.dated = 1; noTips(r); S.ui.aim = null; touchRound(r.id); } render(); },          // not while a round that counts is being played: another date would switch the advice on
   statCourse: el => { S.ui.statCourse = el.value; render(); },
   cName: el => { const c = curCourse(); c.name = el.value.trim() || c.name; touchCourses(); render(); },
   cDef: el => { curCourse().defaultTee = el.value; touchCourses(); render(); },
-  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = freeTee(c, el.value.trim(), t); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || c.tees.some(q => q !== t && q.name === was)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { s.forEach(q => { q.tee = nm; }); touchRound(r.id); } }); render(); },
+  teeName: el => { const c = curCourse(), t = c.tees[+el.dataset.t], nm = freeTee(c, el.value.trim(), t); if (!nm) return render(); const was = t.name; if (c.defaultTee === was) c.defaultTee = nm; t.name = nm; touchCourses(); Object.values(S.rounds).forEach(r => { if (r.example || isCardRound(r) || c.tees.some(q => q !== t && q.name === was)) return; const s = r.segs.filter(q => q.courseId === c.id && q.tee === was); if (s.length) { const at = r.updatedAt, end = r.over || r.holes.every(h => h.done); s.forEach(q => { q.tee = nm; }); touchRound(r.id); if (end) { r.updatedAt = at; saveLocal(); } } }); render(); },          // a new name for a tee is no later version of a finished round: it must not win over one put right on another device
   hPar: el => { const v = Math.round(pf(el.value)), c = curCourse(), x = c.holes[+el.dataset.i], was = x.par; if (v >= 3 && v <= 6) { x.par = v; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.par !== was) return false; h.par = v; return true; }); } render(); },
   hHcp: el => { const v = Math.round(pf(el.value)); curCourse().holes[+el.dataset.i].hcp = v > 0 ? v : null; touchCourses(); },
   hYds: el => { const v = Math.round(pf(el.value)); S.ui.cardErr = v > MOST.len ? `A hole of ${v} yards? The old number stays: check it.` : ''; if (v > MOST.len) { render(); return; } if ($('#cardErr')) $('#cardErr').textContent = ''; const c = curCourse(), t = c.tees[+el.dataset.t], was = +t.yards[+el.dataset.i] || 0; t.yards[+el.dataset.i] = v > 0 ? v : 0; touchCourses(); inPlay(c, +el.dataset.i + 1, (h, r) => { if (h.shots.length || +h.yards !== was || !r.segs.some(s => s.courseId === c.id && s.tee === t.name)) return false; h.yards = v > 0 ? v : 0; if (!was) h.yc = Date.now(); return true; }, h => !was || Date.now() - nz(h.yc) < 7 * 864e5); },          // yc: when the card filled in the yards of a hole already played. A slip put right within a week reaches those rounds too
@@ -2643,7 +2648,7 @@ const SUB = {
     if (!(d > 0)) { p.err = `Enter how far the ball has left to the hole, in ${p.lie === 'grn' ? 'feet' : 'yards'}. If it went in, tap Holed it.`; render(); return; }
     if (tooFar(d, p.lie)) { p.err = tooFar(d, p.lie); render(); return; }
     if (p.lie === 'grn' && d > 40 && !p.lieOwn && !p.g && p.sure !== d && startPos(h).lie !== 'grn') { p.sure = d; p.err = `On the green, ${dist(d)} feet from the hole? Then tap Save shot again. If the ball is ${dist(d)} yards short, tap where it lies first.`; render(); return; }          // the pad starts on Green from 200 yards in, and a number typed there could mean either
-    guessClub(curRound(), h, p); h.shots.push(mkShot(h, p)); h.next = Object.assign({ lie:p.lie, d }, p.g ? { g:p.g } : {}); S.ui.pad = null; S.ui.editShot = null; S.ui.qAll = S.ui.dkClub = false; touchRound(S.ui.roundId); render();
+    if (p.g || p.lieOwn) guessClub(curRound(), h, p); h.shots.push(mkShot(h, p)); h.next = Object.assign({ lie:p.lie, d }, p.g ? { g:p.g } : {}); S.ui.pad = null; S.ui.editShot = null; S.ui.qAll = S.ui.dkClub = false; touchRound(S.ui.roundId); render();
     if ($('#mapSlot') && window.scrollY > 150) window.scrollTo(0, 0);          // the next thing needed is the distance, at the top
   },
   addCourse: f => {
@@ -2746,8 +2751,8 @@ Object.assign(ACT, {
   mapEdHole: el => { const e = editHole(), n = +el.dataset.n; if (!e || !e.c.holes[n - 1]) return; dropBits(); const x = e.c.holes[n - 1]; e.ed.n = n; e.ed.hz = null; e.ed.hist = []; if (e.ed.tool !== 'haz' || !geoOf(x)) e.ed.tool = x.geo && SLMap.ok(x.geo.t) ? 'green' : 'tee'; render(); },
   mapTool: el => { if (S.ui.mapEd) { dropBits(); S.ui.mapEd.tool = el.dataset.v; S.ui.mapEd.hz = null; render(); } },
   /** Undo. A hole that had the pins that come with the app has them again, and is not taken for one the golfer mapped (u). */
-  mapUndo: () => { const e = editHole(); if (!e || !(e.ed.hist || []).length) return; const [t, g, h, k, u] = JSON.parse(e.ed.hist.pop()); e.x.geo = Object.assign(e.x.geo || {}, { t, g, u:1, up:Date.now() }); if (!u) { delete e.x.geo.u; delete e.x.geo.up; } if (h) e.x.geo.h = h; else delete e.x.geo.h; e.ed.hz = k; touchCourses(); render(); },
-  hazNew: el => { const v = el.dataset.v; dropBits(); editChange((geo, e) => { geo.h = (geo.h || []).concat([v === 'l' ? { k:'o', p:[], ln:[] } : { k:v, p:[] }]); e.ed.hz = geo.h.length - 1; }); },
+  mapUndo: () => { const e = editHole(); if (!e || !(e.ed.hist || []).length) return; const [t, g, h, k, u, up, hu] = JSON.parse(e.ed.hist.pop()), x = e.x.geo = Object.assign(e.x.geo || {}, { t, g, u, up, hu }); ['u', 'up', 'hu'].forEach(k => { if (!x[k]) delete x[k]; }); if (h) e.x.geo.h = h; else delete e.x.geo.h; e.ed.hz = k; touchCourses(); render(); },
+  hazNew: el => { const v = el.dataset.v, e0 = editHole(); if (v === 'l' && !(e0 && geoOf(e0.x))) { say('Outline the green first. The app needs it to know which side of the line is out of bounds.'); return; } dropBits(); editChange((geo, e) => { geo.h = (geo.h || []).concat([v === 'l' ? { k:'o', p:[], ln:[] } : { k:v, p:[] }]); e.ed.hz = geo.h.length - 1; }); },
   hazFlip: () => editChange((geo, e) => { const z = (geo.h || [])[e.ed.hz]; if (!z || !z.ln) return; if (z.fl) delete z.fl; else z.fl = 1; beyond(z, geo, z.ln); }),
   hazPick: el => { const e = editHole(), i = +el.dataset.i; if (!e) return; const z = (e.x.geo.h || [])[i]; dropBits(); const at = (e.x.geo.h || []).indexOf(z); e.ed.hz = e.ed.hz === at || at < 0 ? null : at; render(); },
   hazDone: () => { const e = editHole(); if (!e) return; dropBits(); e.ed.hz = null; render(); },

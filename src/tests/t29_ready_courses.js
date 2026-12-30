@@ -58,6 +58,14 @@ const PARTS = [async () => {
   // it goes along in a map file
   await t.tap('button[data-act=closeRound]'); await t.tap('#setupBtn'); const [dl] = await Promise.all([p.waitForEvent('download', { timeout:8000 }), p.click('button[data-act=saveMapFile]')]), back = JSON.parse(fs.readFileSync(await dl.path(), 'utf8')).courses.find(c => c.id === SDCC).holes[4].h.slice(-1)[0]; t.ok(back.ln && back.ln.length === 2, 'the map file holds the line'); await end(t);
 }, async () => {
+  // ---------- 4b. boundaries of every shape: along the hole, round the green, all the way round, tapped in either direction
+  const t = await boot(), p = t.page, h = GEO[SDCC].holes[0], L = await p.evaluate(h => SLMap.dist(h.t, SLMap.centroid(h.g)), h), pt = q => t.at(h, ...q), shape = async (ln, out, inn) => { const l = await Promise.all(ln.map(pt)), res = []; for (const k of [l, l.slice().reverse()]) { const b = await p.evaluate(([l, h]) => SLMap.band(l, h.t, h.g), [k, h]); for (const q of out) if (!await t.inside(await pt(q), b)) res.push(['should be out', q]); for (const q of inn) if (await t.inside(await pt(q), b)) res.push(['should be in play', q]); } return res; };
+  const play = [[0, 60], [0, 200], [0, L], [20, 250]];
+  let r = await shape([[-35, 40], [-35, L + 25], [35, L + 25]], [[-60, 200], [0, L + 60], [-60, L]], play); t.ok(!r.length, 'left of the hole and round behind the green: the ground beyond both is out, the hole is not', r);
+  r = await shape([[-35, 20], [-35, L + 25], [35, L + 25], [35, 20]], [[-60, 200], [60, 200], [0, L + 60]], play); t.ok(!r.length, 'on three sides of the hole', r);
+  r = await shape([[-30, 40], [-55, 150], [-30, 300]], [[-90, 150], [-60, 280]], play.concat([[-40, 150]])); t.ok(!r.length, 'a line that bends away and comes back', r);
+  r = await p.evaluate(h => [SLMap.band([h.t], h.t, h.g), SLMap.band([h.t, h.t], h.t, h.g), SLMap.band([], h.t, h.g)].map(b => b.length), h); t.ok(r.join() === '0,0,0', 'one point, or the same point twice, is no boundary', r); await end(t);
+}, async () => {
   // ---------- 5. the lie comes from the map. Large areas, far apart: a tap close to the ball that is marked already would pick it up
   const t = await boot({ map:true }), p = t.page, h = GEO[SDCC].holes[0], area = async (u0, u1, v0, v1) => Promise.all([[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(q => t.at(h, ...q)));
   await t.edit((d, a) => { const g = d.courses.list.find(c => c.id === 'sdcc-caobas').holes[0].geo; g.u = 1; g.h = a; }, [{ k:'f', p:await area(-30, 30, 60, 330) }, { k:'s', p:await area(45, 105, 120, 200) }, { k:'t', p:await area(-110, -50, 60, 140) }]);

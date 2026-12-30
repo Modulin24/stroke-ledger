@@ -60,14 +60,19 @@ const SLMap = (() => {
     P.forEach((a, i) => { const b = P[(i + 1) % P.length], d = [b[0] - a[0], b[1] - a[1]], L = d[0] * d[0] + d[1] * d[1], t = L ? Math.max(0, Math.min(1, -(a[0] * d[0] + a[1] * d[1]) / L)) : 0; near = Math.min(near, Math.hypot(a[0] + t * d[0], a[1] + t * d[1])); });
     return { near, far: Math.max(...P.map(p => Math.hypot(p[0], p[1]))) };
   }
-  /** Out of bounds behind a boundary line of two points or more: the ground up to 100 yards beyond it, on the side away from the hole. fl: on the other side after all.
-      Every point is moved the same way, straight across the line from its first point to its last, so that a line with bends never folds over itself. */
+  /** Out of bounds behind a boundary line of two points or more: the ground up to 100 yards beyond it, on the side away from the hole. fl: on the other side after all. */
   function band(ln, tee, green, fl) {
     const P = (ln || []).filter(ok); if (P.length < 2) return [];
-    const q = P.map(p => toXY(P[0], p)), e = q[q.length - 1], L = Math.hypot(e[0], e[1]); if (L < 1) return [];
+    const len = v => Math.hypot(v[0], v[1]), q = P.map(p => toXY(P[0], p)), end = q[q.length - 1], e = len(end) < 1 ? q.reduce((a, b) => len(b) > len(a) ? b : a) : end, L = len(e); if (L < 1) return [];          // a line that comes back to where it began: across its widest reach
     let n = [e[1] / L, -e[0] / L]; const hole = [ok(tee) ? tee : null, okPoly(green) ? centroid(green) : null].filter(Boolean).map(p => toXY(P[0], p));
     const s = hole.reduce((t, h) => t + (h[0] - e[0] / 2) * n[0] + (h[1] - e[1] / 2) * n[1], 0);
     if ((s > 0) !== !!fl) n = [-n[0], -n[1]];          // the hole is on that side: out of bounds is on the other
+    // A line that goes round the hole, beside it and behind the green: every point moves straight away from the line between tee and green. Those ways never cross. Not for the other side, nor when the boundary cuts across that line.
+    if (!fl && hole.length === 2) {
+      const [a, b] = hole, d = [b[0] - a[0], b[1] - a[1]], dd = d[0] * d[0] + d[1] * d[1], off = v => { const t = dd ? Math.max(0, Math.min(1, ((v[0] - a[0]) * d[0] + (v[1] - a[1]) * d[1]) / dd)) : 0; return [v[0] - a[0] - t * d[0], v[1] - a[1] - t * d[1]]; };
+      const sd = (p, r, v) => (r[0] - p[0]) * (v[1] - p[1]) - (r[1] - p[1]) * (v[0] - p[0]), cuts = q.some((v, i) => i && sd(a, b, q[i - 1]) * sd(a, b, v) < 0 && sd(q[i - 1], v, a) * sd(q[i - 1], v, b) < 0);
+      if (!cuts && q.every(v => len(off(v)) > 1)) return P.concat(q.reverse().map(v => { const o = off(v), k = 100 / len(o); return toLL(P[0], [v[0] + o[0] * k, v[1] + o[1] * k]); })).map(r6);
+    }
     return P.concat(q.reverse().map(v => toLL(P[0], [v[0] + 100 * n[0], v[1] + 100 * n[1]]))).map(r6);
   }
   /** A ring around a centre: sx yards either side of the line of play, sy yards short and long of it. */
@@ -495,7 +500,7 @@ const SLMap = (() => {
   }
   /** The hole's outlines: water, out of bounds, trees, sand, fairway. on: the one being drawn, which may not be closed yet. */
   function drawHaz(hz, on) {
-    setData('sl-haz', (hz || []).flatMap((h, i) => { const p = (h && h.p || []).filter(ok), ln = (h && h.ln || []).filter(ok), q = { k: h && h.k, on: i === on }; return ln.length > 1 ? [poly(p, Object.assign({ nl: 1 }, q)), line(ln, Object.assign(q, { on: true }))] : p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));          // a boundary line is drawn as the line itself, with the ground beyond it shaded
+    setData('sl-haz', (hz || []).flatMap((h, i) => { const p = (h && h.p || []).filter(ok), ln = (h && h.ln || []).filter(ok), q = { k: h && h.k, on: i === on }; return ln.length > 1 ? [p.length > 2 && poly(p, Object.assign({ nl: 1 }, q)), line(ln, Object.assign(q, { on: true }))] : p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));          // a boundary line is drawn as the line itself, with the ground beyond it shaded
   }
   // In a round the T, the flag and the ball stay put until they are tapped. Moving one changes the numbers, and a thumb that starts a scroll on it must not do that.
   let up = '';

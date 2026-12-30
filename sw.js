@@ -2,8 +2,8 @@
    The copy on the device always opens the app. Nothing waits for the network first: on a course a request can hang for many seconds before it fails.
    Updates: the browser looks for a new copy of this file each time the app opens. A new one fetches the whole version, checks that the page is the one it was
    built with, and only then takes over; the app then offers it, or shows it the next time it opens. */
-const V = 'stroke-ledger-9d63d5e12050';
-const PAGE = 'c1b3670d8c790df74d67429ccf01dacaa2bbe69467c6d3b639c08b26f93abaed';
+const V = 'stroke-ledger-29db64010c7e';
+const PAGE = '3b15471cf0f0bccaf49579fce4d9cd7d1df1e65a5ead6504d4a000930a8563b0';
 const SHELL = ["index.html", "config.js", "geo.js", "manifest.webmanifest", "scorecard-template.xlsx", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "icons/icon-64.png", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png", "fonts/barlow-latin-400-normal.woff2", "fonts/barlow-latin-500-normal.woff2", "fonts/barlow-latin-600-normal.woff2", "fonts/barlow-condensed-latin-500-normal.woff2", "fonts/barlow-condensed-latin-600-normal.woff2", "fonts/barlow-condensed-latin-700-normal.woff2"];
 const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
 async function fill() {

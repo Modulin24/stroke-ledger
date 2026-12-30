@@ -74,7 +74,7 @@ const PARTS = [async () => {
   let t = await start({ pins: true, post: true, geo: null }), p = t.page;
   await t.open(); await quiet(p); await p.reload(); await ready(t);
   const sha = b => crypto.createHash('sha256').update(b).digest('hex'), oldPage = read('index.html'), oldSw = read('sw.js').toString();
-  const version = n => { const page = Buffer.from(oldPage.toString().replace('<title>Stroke Ledger</title>', `<title>Stroke Ledger ${n}</title>`)); return { page, sw: oldSw.replace(/const V = '[^']+'/, `const V = 'stroke-ledger-test${n}'`).replace(sha(oldPage), sha(page)) }; };
+  const version = n => { const page = Buffer.from(oldPage.toString().replace('<title>WEEK Golf</title>', `<title>WEEK Golf ${n}</title>`)); return { page, sw: oldSw.replace(/const V = '[^']+'/, `const V = 'stroke-ledger-test${n}'`).replace(sha(oldPage), sha(page)) }; };
   t.ok(oldSw.includes(sha(oldPage)), 'the service worker knows the page it was built with');
   const title = () => p.title(), shows = async (want, ms = 12000) => { try { await p.waitForFunction(w => document.title === w, want, { timeout: ms }); return true; } catch (e) { return false; } };
   const v2 = version(2);
@@ -82,19 +82,19 @@ const PARTS = [async () => {
   t.state.files = { 'sw.js': v2.sw }; t.state.asked.length = 0; await p.goto(t.base); await p.waitForSelector('#tabs button');
   for (let i = 0; i < 100 && !(t.state.asked.includes('sw.js') && t.state.asked.includes('fonts/barlow-condensed-latin-700-normal.woff2')); i++) await p.waitForTimeout(100);          // the whole of the new version has been asked for
   const halves = () => p.evaluate(async () => (await caches.keys()).filter(k => /test2/.test(k)).length); let left2 = 1; for (let i = 0; i < 60 && left2; i++) { await p.waitForTimeout(150); left2 = await halves(); }
-  t.ok(await title() === 'Stroke Ledger' && left2 === 0 && t.state.asked.includes('index.html'), 'a half-published update is not taken: the app stays on the version it has', [await title(), left2]);
+  t.ok(await title() === 'WEEK Golf' && left2 === 0 && t.state.asked.includes('index.html'), 'a half-published update is not taken: the app stays on the version it has', [await title(), left2]);
   t.state.files = { 'sw.js': v2.sw, 'index.html': v2.page }; await p.goto(t.base); await p.waitForSelector('#tabs button');
-  t.ok(await shows('Stroke Ledger 2'), 'once it is complete the app opens the new version by itself, if nothing has been touched yet', await title());
+  t.ok(await shows('WEEK Golf 2'), 'once it is complete the app opens the new version by itself, if nothing has been touched yet', await title());
   await ready(t);
   // in the middle of a round nothing moves
   await p.selectOption('#nr-c1', 'sdcc-caobas'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady(); await p.fill('#pad-d', '88');
   const v3 = version(3); t.state.files = { 'sw.js': v3.sw, 'index.html': v3.page };
   await p.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update())); await p.waitForFunction(async () => (await caches.keys()).some(k => /test3/.test(k)), null, { timeout: 12000 }); await p.waitForTimeout(800);
-  t.ok(await title() === 'Stroke Ledger 2' && await holeOn(p) === 'HOLE 1' && await p.inputValue('#pad-d') === '88', 'an update that arrives during a round changes nothing on the screen', [await title(), await holeOn(p)]);
+  t.ok(await title() === 'WEEK Golf 2' && await holeOn(p) === 'HOLE 1' && await p.inputValue('#pad-d') === '88', 'an update that arrives during a round changes nothing on the screen', [await title(), await holeOn(p)]);
   await p.click('button[data-act=closeRound]');
   t.ok(/new version of the app is ready/i.test(await t.text('#newer')), 'the list offers it', await p.locator('#newer').count());
   await p.click('button[data-act=newer]');
-  t.ok(await shows('Stroke Ledger 3') && (await real(t)).length === 1 && await p.locator('#resume').count() === 1, 'one tap opens it, with the round as it was', await title());
+  t.ok(await shows('WEEK Golf 3') && (await real(t)).length === 1 && await p.locator('#resume').count() === 1, 'one tap opens it, with the round as it was', await title());
   await p.click('#resume .btn'); t.ok(await p.inputValue('#pad-d') === '88', 'down to the distance that was being typed', await p.inputValue('#pad-d'));
   await t.end(); fails += t.fails;
 }];

@@ -1,4 +1,4 @@
-/* Stroke Ledger: course geometry, GPS and the satellite map.
+/* WEEK: course geometry, GPS and the satellite map.
    Points are [latitude, longitude]. Distances are in yards. The map itself is drawn by MapLibre GL JS; the photo comes
    from Esri's World Imagery through the ArcGIS Basemap Styles service, using the key in config.js. */
 const SLMap = (() => {

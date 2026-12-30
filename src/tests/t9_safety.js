@@ -58,7 +58,7 @@ let fails = 0;
   // ---------- 4. damaged, foreign and unreadable data
   const n0 = (await reals(t)).length;
   await p.click('#setupBtn'); await p.fill('#backup', 'not a backup'); await p.click('button[data-act=ask][data-v=restore]');
-  t.ok(/not a Stroke Ledger backup\. Nothing was changed/.test(await t.text('#bkCard')) && await p.locator('button[data-act=restore]').count() === 0, 'text that is not a backup is refused before anything is asked');
+  t.ok(/not a WEEK backup\. Nothing was changed/.test(await t.text('#bkCard')) && await p.locator('button[data-act=restore]').count() === 0, 'text that is not a backup is refused before anything is asked');
   await p.click('#bkCard button[data-act=cancel]');
   await p.fill('#backup', '{"app":"stroke-ledger","v":1,"settings":{"bag":[null,{"id":"D","name":"Driver","carry":"240"}]},"courses":{"list":[null,{"id":"z","name":"Z","tees":[null],"holes":[null,{"par":"3"}]}]},"rounds":{"x":null}}');
   await p.click('button[data-act=ask][data-v=restore]'); await p.click('button[data-act=mergeBackup]');

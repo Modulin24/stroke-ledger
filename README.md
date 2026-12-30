@@ -1,10 +1,13 @@
-# Stroke Ledger
+# WEEK
 
 A strokes-gained golf notebook that runs in the browser, built for a phone on the course:
 log every shot, see where strokes are won and lost against a tour, scratch or handicap benchmark,
 and use a satellite map with GPS to read distances, pick an aim point and mark where each shot finished.
 
 **Open it:** https://modulin24.github.io/stroke-ledger/
+
+The app was called Stroke Ledger until December 2026. The address, the data on each phone and the backup files
+keep that name inside, so everything saved before still works.
 
 On an iPhone, open that link in Safari, tap Share, then **Add to Home Screen**.
 
@@ -23,7 +26,7 @@ On an iPhone, open that link in Safari, tap Share, then **Add to Home Screen**.
   from the sources in `src/` by running `python3 src/build.py`. Edit the sources, not the built files.
 - `src/geo.json` holds the tee and green pins that ship with the app. `python3 src/add_map.py <map file>`
   adds the pins from a course map file saved in the app's Setup page.
-- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t27`) run the app in an emulated iPhone.
+- Tests: `node src/tests/t1_map_hole.js` (and `t2` to `t28`) run the app in an emulated iPhone.
 
 ## Licences of the parts used
 

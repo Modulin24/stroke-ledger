@@ -1,9 +1,9 @@
-/* Stroke Ledger: keeps the app's own files on the device so it opens at once, with or without a signal. Built by src/build.py.
+/* WEEK: keeps the app's own files on the device so it opens at once, with or without a signal. Built by src/build.py.
    The copy on the device always opens the app. Nothing waits for the network first: on a course a request can hang for many seconds before it fails.
    Updates: the browser looks for a new copy of this file each time the app opens. A new one fetches the whole version, checks that the page is the one it was
    built with, and only then takes over; the app then offers it, or shows it the next time it opens. */
-const V = 'stroke-ledger-6fc23b1972ec';
-const PAGE = 'c04564a0e80720e7458196bac2ca6e3e4444fd062dc90304526827eefd41c738';
+const V = 'stroke-ledger-976b254c3870';
+const PAGE = 'afa1729404536f24a16c23198bafc365cc772b9a2ea9a07ad2c3facfbc636410';
 const SHELL = ["index.html", "config.js", "geo.js", "manifest.webmanifest", "scorecard-template.xlsx", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "icons/icon-64.png", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png", "fonts/barlow-latin-400-normal.woff2", "fonts/barlow-latin-500-normal.woff2", "fonts/barlow-latin-600-normal.woff2", "fonts/barlow-condensed-latin-500-normal.woff2", "fonts/barlow-condensed-latin-600-normal.woff2", "fonts/barlow-condensed-latin-700-normal.woff2"];
 const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
 async function fill() {

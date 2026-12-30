@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adds the tee and green pins from a course map file (saved from the app's Setup page) to the pins that ship with the app.
 
-    python3 src/add_map.py "Stroke Ledger course map 2026-12-01.json"
+    python3 src/add_map.py "WEEK course map 2026-12-29.json"
     python3 src/build.py
 
 Only courses that already exist in src/geo.json or src/seed.json are taken, matched by their id.
@@ -10,7 +10,7 @@ import json, os, sys
 SRC = os.path.dirname(os.path.abspath(__file__))
 geo = json.load(open(os.path.join(SRC, 'geo.json'))); seed = json.load(open(os.path.join(SRC, 'seed.json')))
 known = {c['id']: len(c['holes']) for c in seed['courses']['list']}
-src = json.load(open(sys.argv[1])); assert src.get('app') == 'stroke-ledger-map', 'not a Stroke Ledger course map file'
+src = json.load(open(sys.argv[1])); assert src.get('app') == 'stroke-ledger-map', 'not a WEEK course map file'
 ok = lambda p: isinstance(p, list) and len(p) == 2 and all(isinstance(v, (int, float)) for v in p) and abs(p[0]) <= 90 and abs(p[1]) <= 180
 for c in src['courses']:
     if c['id'] not in known: print('skipped (not a built-in course):', c.get('name')); continue

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the Stroke Ledger web app into the repository root, which GitHub Pages serves.
+"""Builds the WEEK golf app into the repository root, which GitHub Pages serves.
 
     python3 src/build.py
 
@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 SRC = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(SRC)
 S = lambda *a: os.path.join(SRC, *a); R = lambda *a: os.path.join(ROOT, *a)
-NAME = 'Stroke Ledger'
+NAME = 'WEEK Golf'; SHORT = 'WEEK'          # SHORT: the header and the Home Screen. The app was called Stroke Ledger until December 2026: the web address, the saved data (strokeLedger.*), the backup files (app: stroke-ledger) and the offline copy (stroke-ledger-*) keep that name, or phones would lose their rounds
 read = lambda p: open(p, encoding='utf-8').read()
 def write(p, text):
     open(p, 'w', encoding='utf-8', newline='\n').write(text)
@@ -36,7 +36,7 @@ write(R('geo.js'), '/* Tee and green pins for the courses that come with the app
 
 # ---------- the map key file: made once, then left alone ----------
 if not os.path.exists(R('config.js')):
-    write(R('config.js'), '''/* Stroke Ledger settings for this site.
+    write(R('config.js'), '''/* WEEK settings for this site.
 
    esriKey: the ArcGIS (Esri) API key that turns on the satellite photo.
    Paste the key between the two quote marks below, keep the quote marks, and save the file.
@@ -70,7 +70,7 @@ doc = f"""<!doctype html>
 <meta name="theme-color" content="#0e1412" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="{NAME}">
+<meta name="apple-mobile-web-app-title" content="{SHORT}">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="format-detection" content="telephone=no">
 <meta name="description" content="Strokes gained, course management and a GPS shot map for your own rounds of golf.">
@@ -114,7 +114,7 @@ write(R('index.html'), doc)
 
 # ---------- home-screen app ----------
 write(R('manifest.webmanifest'), json.dumps({
-    'name': NAME, 'short_name': NAME, 'description': 'Strokes gained, course management and a GPS shot map.',
+    'name': NAME, 'short_name': SHORT, 'description': 'Strokes gained, course management and a GPS shot map.',
     'start_url': './', 'scope': './', 'display': 'standalone', 'orientation': 'portrait', 'background_color': '#0e1412', 'theme_color': '#0e1412',
     'icons': [{'src': 'icons/icon-192.png', 'sizes': '192x192', 'type': 'image/png', 'purpose': 'any maskable'},
               {'src': 'icons/icon-512.png', 'sizes': '512x512', 'type': 'image/png', 'purpose': 'any maskable'}]}, indent=1) + '\n')
@@ -127,7 +127,7 @@ for f in shell:
     if f != 'config.js': h.update(open(R(f), 'rb').read())
 ver = h.hexdigest()[:12]
 page = hashlib.sha256(open(R('index.html'), 'rb').read()).hexdigest()
-write(R('sw.js'), f"""/* Stroke Ledger: keeps the app's own files on the device so it opens at once, with or without a signal. Built by src/build.py.
+write(R('sw.js'), f"""/* WEEK: keeps the app's own files on the device so it opens at once, with or without a signal. Built by src/build.py.
    The copy on the device always opens the app. Nothing waits for the network first: on a course a request can hang for many seconds before it fails.
    Updates: the browser looks for a new copy of this file each time the app opens. A new one fetches the whole version, checks that the page is the one it was
    built with, and only then takes over; the app then offers it, or shows it the next time it opens. */

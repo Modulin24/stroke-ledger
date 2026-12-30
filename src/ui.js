@@ -84,6 +84,7 @@ function normRounds(rs) {
   return out;
 }
 const LS_BAD = 'strokeLedger.unreadable';
+const NAMED = 'strokeLedger.named'; let renamed = false;          // renamed: this device had the app when it was called Stroke Ledger, and has not been told about the new name yet
 let lastText = null;            // the saved copy, as this window last read or wrote it
 let notSaved = false;           // true while the device refuses to keep the data
 const HAS = 'strokeLedger.has'; let hasMark = false, unread = false, blank = 0;          // blank: nothing was found when the app opened (2 while it is starting). hasMark: a mark that this device holds rounds; unread: it does, but would not hand them over when the app opened
@@ -100,6 +101,7 @@ function loadLocal() {
   try { hasMark = localStorage.getItem(HAS) === '1'; } catch (e) { /* no storage */ }
   unread = hasMark && (!raw || raw === 'null');          // nothing is written over rounds that are there but could not be read
   if (!raw || raw === 'null') blank = 2;
+  try { if (localStorage.getItem(NAMED) !== '1') { if (raw && raw !== 'null') renamed = true; else if (!hasMark) localStorage.setItem(NAMED, '1'); } } catch (e) { /* no storage */ }
   if (raw && raw !== 'null') {
     try { takeState(JSON.parse(raw)); ok = true; lastText = raw; markHas(); }
     catch (e) { try { localStorage.setItem(LS_BAD, raw); } catch (e2) { /* no room for a copy */ } }          // never overwrite data that could not be read: keep it aside
@@ -322,7 +324,7 @@ function syncUi() {
   const pending = S.dirty.s || S.dirty.c || Object.keys(S.dirty.r).length || Object.keys(wq).some(k => !idle(k));
   let cls = '', t = '';
   const st = S.sync.state;
-  if (st === 'local') t = 'Saved on this device';
+  if (st === 'local') { t = 'Saved on this device'; cls = 'calm'; }
   else if (st === 'starting' || st === 'loading') { t = 'Loading your data'; cls = 'busy'; }
   else if (st === 'slow') { t = "Can't reach your account yet. Showing this device's copy."; cls = 'bad'; }
   else if (st === 'error' || S.sync.err) { t = 'Sync stopped. Changes stay on this device.'; cls = 'bad'; }
@@ -386,6 +388,8 @@ function postRow(r) {
 function roundDate(nr) { const t = today(); if (!nr.date || (nr.auto && nr.date === nr.auto && nr.auto !== t)) { nr.date = t; nr.auto = t; } return nr.date; }
 const nrPost = () => S.ui.nr.post == null ? postPref() : S.ui.nr.post;
 function vRounds() { const r = S.ui.roundId && S.rounds[S.ui.roundId]; return r ? (isCardRound(r) ? vCardRound(r) : vRound(r)) : vRoundList(); }
+/** The new name, said once. An iPhone keeps the name an icon was given on the day it was added, and deleting the icon deletes the rounds. */
+const namedNote = () => `<div class="note maphint" id="named"><span><b>Stroke Ledger is now called WEEK.</b> It is the same app, and your rounds, bag and courses are as you left them.${STANDALONE ? ' The icon on your Home Screen may keep the old name. Do not delete it to change that: your rounds would be deleted with it.' : ''}</span><button type="button" class="btn ghost sm" data-act="namedOff">Got it</button></div>`;
 function vRoundList() {
   const cs = S.courses.list, rs = allRounds().reverse(), nr = S.ui.nr;
   let h = '';
@@ -393,7 +397,8 @@ function vRoundList() {
   else h += bagNudge();
   if (S.ui.newer) h += `<div class="note maphint okn" id="newer"><span><b>A new version of the app is ready.</b> Your rounds stay as they are.</span><button type="button" class="btn sm" data-act="newer">Open it</button></div>`;
   if (S.ui.storing) h += `<p class="note" id="storing" role="status">${S.ui.storing === 2 ? '<b>The app is not stored on this phone yet,</b> so it does not open without a signal. Open it again where the signal is good.' : '<b>Storing the app on this phone.</b> Keep it open for a moment while you have a signal. After that it opens without one.'}</p>`;
-  h += resumeCard() + backupNag();
+  const going = resumeCard(); if (renamed && !going) h += namedNote();
+  h += going + backupNag();
   if (!cs.length) {
     h += `<section class="card"><h2 class="h2">New round</h2><p class="empty">${S.sync.state === 'loading' || S.sync.state === 'starting' ? 'Loading your courses.' : 'Add a course first. Each course needs a par and a yardage for every hole.'}</p><div class="btnrow"><button class="btn" data-act="go" data-view="courses">Go to Courses</button></div></section>`;
   } else {
@@ -1012,7 +1017,7 @@ const problemsHtml = o => (o.problems && o.problems.length) ? `<div class="note"
 function vImport() {
   const im = S.ui.imp || { status:'idle' };
   let h = CARD ? `<section class="card"><h2 class="h2">Import scorecards</h2><p class="sub">Have rounds in another scorecard app or on paper? Save the template, fill in one row per hole, then choose the file here. Each round is added as a scorecard round: score, putts, fairway and penalties for each hole. Choosing the file again later only adds new rounds and updates changed ones.</p>
-    <div class="btnrow"><a class="btn ghost sm" href="scorecard-template.xlsx" download="Stroke Ledger scorecards.xlsx">Save the template</a><span class="sub" id="tplMsg"></span></div>
+    <div class="btnrow"><a class="btn ghost sm" href="scorecard-template.xlsx" download="WEEK scorecards.xlsx">Save the template</a><span class="sub" id="tplMsg"></span></div>
     <label class="f">Filled-in template<input type="file" id="tg-file" accept=".xlsx,.xlsm,.xls" data-ch="grintFile"></label>`
     : `<section class="card"><h2 class="h2">TheGrint rounds</h2><p class="sub">Choose your TheGrint stats workbook (.xlsx). Every round with a hole-by-hole card is added as a scorecard round: score, putts, tee-shot result and penalties for each hole. Importing a newer workbook later only adds what changed.</p>
     <label class="f">Workbook<input type="file" id="tg-file" accept=".xlsx,.xlsm,.xls" data-ch="grintFile"></label>`;
@@ -1698,7 +1703,7 @@ function backupPlan(b) {
   return o;
 }
 function restoreChoice() {
-  let b = null; try { b = readBackup(S.ui.backup); } catch (e) { return `<div class="note"><p class="err" role="alert">That is not a Stroke Ledger backup. Nothing was changed.</p><div class="btnrow"><button class="btn sm ghost" data-act="cancel">OK</button></div></div>`; }
+  let b = null; try { b = readBackup(S.ui.backup); } catch (e) { return `<div class="note"><p class="err" role="alert">That is not a WEEK backup. Nothing was changed.</p><div class="btnrow"><button class="btn sm ghost" data-act="cancel">OK</button></div></div>`; }
   const o = backupPlan(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, ds = o.file.map(r => r.date).filter(Boolean).sort();
   const adds = [o.add.length && n(o.add.length, 'round'), o.courses.length && n(o.courses.length, 'course')].filter(Boolean);
   const will = [adds.length && `add ${adds.join(' and ')}`, o.swap.length && `put the shots of ${n(o.swap.length, 'round')} in place of the scorecard`, o.newer.length && `update ${n(o.newer.length, 'round')} with a later version`, o.bag && 'use the bag in the file, because yours is still the starting one'].filter(Boolean);
@@ -2164,7 +2169,7 @@ const noneYet = () => unread && !Object.values(S.rounds).some(r => !r.example &&
 async function doBackup(msg) {
   if (practice || noneYet()) { msg.textContent = practice ? 'Leave practice mode first, so the backup holds your real data.' : NOT_YET; return ''; }
   try {
-    const r = await saveFile(`Stroke Ledger backup ${today()}.json`, backupText(), 'application/json');
+    const r = await saveFile(`WEEK backup ${today()}.json`, backupText(), 'application/json');
     if (!unread && (r === 'saved' || r === 'shared')) { markBackedUp(); askPersist(); }
     msg.textContent = (r === 'saved' ? 'Backup file saved. Look in your Downloads folder.' : r === 'shared' ? 'Backup saved.' : '') + (unread && (r === 'saved' || r === 'shared') ? NEW_ONLY : '');
     return r;
@@ -2413,7 +2418,7 @@ const ACT = {
     try {
       const bin = atob(TEMPLATE_B64), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const a = document.createElement('a'), url = URL.createObjectURL(new Blob([bytes], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-      a.href = url; a.download = 'Stroke Ledger scorecards.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+      a.href = url; a.download = 'WEEK scorecards.xlsx'; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       if (msg) msg.textContent = 'Template saved. Look in your Downloads folder.';
     } catch (e) { if (msg) msg.textContent = "Couldn't save the template here."; }
@@ -2449,7 +2454,7 @@ const ACT = {
   },
   restore: () => {
     const msg = () => $('#backupMsg'); let b = null;
-    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }          // checked before anything here is removed
+    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a WEEK backup.'; return; }          // checked before anything here is removed
     if (unread && !practice && takeOther(readLocal())) { S.ui.confirm = 'restore'; render(); msg().textContent = 'Your own rounds have loaded now. Look again before you replace them.'; return; }
     if (!practice) { unread = false; blank = 0; } Object.keys(S.rounds).forEach(id => { if (!b.rounds[id]) removeRound(id); });          // Replace everything: also what could not be read
     S.settings = b.settings; S.courses = b.courses; S.rounds = b.rounds; mergeGeo();
@@ -2460,7 +2465,7 @@ const ACT = {
   },
   mergeBackup: () => {
     const msg = () => $('#backupMsg'); let b = null;
-    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a Stroke Ledger backup.'; return; }
+    try { b = readBackup(S.ui.backup); } catch (e) { S.ui.confirm = null; render(); msg().textContent = 'That text is not a WEEK backup.'; return; }
     if (unread && !practice) { S.ui.confirm = null; render(); msg().textContent = 'Your rounds have not loaded yet, so nothing can be added to them. Tap Try again at the top first.'; return; }
     const o = mergeBackup(b), n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
     S.ui.confirm = null; S.ui.backup = ''; render();
@@ -2677,12 +2682,13 @@ Object.assign(ACT, {
   },
   saveMapFile: async () => {
     const msg = $('#mapFileMsg');
-    try { const r = await saveFile(`Stroke Ledger course map ${today()}.json`, mapText(), 'application/json'); if (msg) msg.textContent = r === 'saved' ? 'Map file saved. Look in your Downloads folder.' : r === 'shared' ? 'Done.' : ''; }
+    try { const r = await saveFile(`WEEK course map ${today()}.json`, mapText(), 'application/json'); if (msg) msg.textContent = r === 'saved' ? 'Map file saved. Look in your Downloads folder.' : r === 'shared' ? 'Done.' : ''; }
     catch (e) { if (msg) msg.textContent = "Couldn't save a file here."; }
   },
+  namedOff: () => { renamed = false; try { localStorage.setItem(NAMED, '1'); } catch (e) { /* said again the next time */ } render(); },
   hintOff: () => { try { localStorage.setItem('strokeLedger.hint', '1'); } catch (e) { /* ignore */ } render(); },
   rescueSave: async () => { await doBackup($('#rescueMsg')); },
-  badSave: async () => { const m = $('#badMsg'); try { const r = await saveFile(`Stroke Ledger unreadable data ${today()}.txt`, badText(), 'text/plain'); if (m) m.textContent = r === 'cancelled' ? '' : 'Saved.'; } catch (e) { if (m) m.textContent = "Couldn't save a file here."; } },
+  badSave: async () => { const m = $('#badMsg'); try { const r = await saveFile(`WEEK unreadable data ${today()}.txt`, badText(), 'text/plain'); if (m) m.textContent = r === 'cancelled' ? '' : 'Saved.'; } catch (e) { if (m) m.textContent = "Couldn't save a file here."; } },
   badDrop: () => { try { localStorage.removeItem(LS_BAD); } catch (e) { /* ignore */ } render(); },
   bagSetup: () => { go('setup'); const el = $('#bagCard'); if (el) el.scrollIntoView({ block:'start' }); },
   bagKeep: () => { try { localStorage.setItem(BAG_HINT, '1'); } catch (e) { /* ignore */ } render(); },
@@ -2703,7 +2709,7 @@ Object.assign(CH, {
     const f = el.files && el.files[0]; if (!f) return;
     let t = '';
     try { const r = loadMapText(await f.text()); t = r.holes ? `Loaded ${r.holes} hole${r.holes > 1 ? 's' : ''} on ${r.cs} course${r.cs > 1 ? 's' : ''}${r.hz ? `, with ${r.hz} outline${r.hz > 1 ? 's' : ''} of water, sand, trees or boundary` : ''}.` : 'That file has no holes for the courses in this app.'; }
-    catch (e) { t = 'That file is not a Stroke Ledger course map.'; }
+    catch (e) { t = 'That file is not a WEEK course map.'; }
     render(); const msg = $('#mapFileMsg'); if (msg) msg.textContent = t;
   }
 });

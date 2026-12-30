@@ -79,7 +79,7 @@ let fails = 0;
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('button[data-act=nagBackup]')]);
   const file = path.join(__dirname, 'out', 't7-backup.json'); await dl.saveAs(file);
   const bk = JSON.parse(fs.readFileSync(file, 'utf8'));
-  t.ok(bk.app === 'stroke-ledger' && bk.rounds[rid] && /Stroke Ledger backup \d{4}-\d\d-\d\d\.json/.test(dl.suggestedFilename()), 'Save a backup file saves the whole backup', dl.suggestedFilename());
+  t.ok(bk.app === 'stroke-ledger' && bk.rounds[rid] && /WEEK backup \d{4}-\d\d-\d\d\.json/.test(dl.suggestedFilename()), 'Save a backup file saves the whole backup', dl.suggestedFilename());
   t.ok(await p.locator('#bkNag').count() === 0 && /Backup file saved/.test(await t.text('.okn')) && +(await p.evaluate(() => localStorage.getItem('strokeLedger.backupAt'))) > 0, 'the reminder goes and the save is remembered');
   await p.click('#setupBtn');
   t.ok(/Last backup file from this device: .*\(today\)/.test(await t.text('#bkFacts')), 'Setup shows when the last backup was', await t.text('#bkFacts'));

@@ -74,7 +74,7 @@ const seedGeo = p => p.evaluate(([tee, g]) => { const d = JSON.parse(localStorag
   t.ok(['index.html', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'config.js', 'geo.js'].every(f => cached.includes(f)), 'app files are kept on the device', cached);
   await t.ctx.setOffline(true); t.state.offline = true;
   await p.reload(); await p.waitForSelector('#tabs button');
-  t.ok((await t.text('.brand h1')).trim().toUpperCase() === 'STROKE LEDGER' && await p.locator('.rcard').count() >= 1, 'app opens offline with its data');
+  t.ok((await t.text('.brand h1')).trim().toUpperCase() === 'WEEK' && await p.locator('.rcard').count() >= 1, 'app opens offline with its data');
   await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();
   t.ok(await p.evaluate(() => SLMap.photo.state) === 'offline' && /No connection for the satellite photo/.test(await t.text('.mapmsg')), 'offline: map says the photo needs a connection');
   t.ok(/Centre\s*385/i.test((await t.text('#fcb')).replace(/\n/g, ' ')), 'offline: distances still work');

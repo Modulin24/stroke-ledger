@@ -60,6 +60,16 @@ const SLMap = (() => {
     P.forEach((a, i) => { const b = P[(i + 1) % P.length], d = [b[0] - a[0], b[1] - a[1]], L = d[0] * d[0] + d[1] * d[1], t = L ? Math.max(0, Math.min(1, -(a[0] * d[0] + a[1] * d[1]) / L)) : 0; near = Math.min(near, Math.hypot(a[0] + t * d[0], a[1] + t * d[1])); });
     return { near, far: Math.max(...P.map(p => Math.hypot(p[0], p[1]))) };
   }
+  /** Out of bounds behind a boundary line of two points or more: the ground up to 100 yards beyond it, on the side away from the hole. fl: on the other side after all.
+      Every point is moved the same way, straight across the line from its first point to its last, so that a line with bends never folds over itself. */
+  function band(ln, tee, green, fl) {
+    const P = (ln || []).filter(ok); if (P.length < 2) return [];
+    const q = P.map(p => toXY(P[0], p)), e = q[q.length - 1], L = Math.hypot(e[0], e[1]); if (L < 1) return [];
+    let n = [e[1] / L, -e[0] / L]; const hole = [ok(tee) ? tee : null, okPoly(green) ? centroid(green) : null].filter(Boolean).map(p => toXY(P[0], p));
+    const s = hole.reduce((t, h) => t + (h[0] - e[0] / 2) * n[0] + (h[1] - e[1] / 2) * n[1], 0);
+    if ((s > 0) !== !!fl) n = [-n[0], -n[1]];          // the hole is on that side: out of bounds is on the other
+    return P.concat(q.reverse().map(v => toLL(P[0], [v[0] + 100 * n[0], v[1] + 100 * n[1]]))).map(r6);
+  }
   /** A ring around a centre: sx yards either side of the line of play, sy yards short and long of it. */
   function ellipse(c, brg, sx, sy, n = 56) {
     const co = Math.cos(brg * rad), si = Math.sin(brg * rad), out = [];
@@ -331,7 +341,7 @@ const SLMap = (() => {
     const late = photo.state === 'none' && job && Date.now() - job > 1500, see = photo.state === 'ok' && laid && ready && map && Date.now() - Math.max(laid.t, opened) > 1500 ? [...inView()] : [], bare = see.length > 0 && !see.some(u => (TILES.get(u) || {}).done);          // bare: a second and a half, and not one piece of the view on screen has come
     const t = PHOTO_MSG[late ? 'wait' : bare ? (missing.size || mending ? 'offline' : 'wait') : photo.state] || '';
     const put = (e, k, v) => { if (e && e[k] !== v) e[k] = v; }; put(msgEl, 'textContent', t); put(msgEl, 'hidden', !t);
-    if (attrEl) { put(attrEl, 'hidden', photo.state !== 'ok'); put(attrEl.lastChild, 'textContent', (photo.credit || 'Esri') + '. Map drawn with MapLibre.'); }
+    if (attrEl) { put(attrEl, 'hidden', photo.state !== 'ok'); put(attrEl.lastChild, 'textContent', (photo.credit || 'Esri') + '. Map drawn with MapLibre. Water, bunkers and fairways that come with the app: © OpenStreetMap contributors.'); }
   }
   /** Lay the photo under the pins that are already there. */
   function layPhoto(st, max, at) {
@@ -445,7 +455,7 @@ const SLMap = (() => {
     ['sl-acc', 'sl-haz', 'sl-green', 'sl-path', 'sl-aim', 'sl-pat'].forEach(src);
     const tint = ['match', ['get', 'k'], 'w', '#3f9bff', 'o', '#ff5a52', 't', '#0d5a2c', 's', '#ffe08a', 'f', '#a6ff9e', '#ffffff'];
     map.addLayer({ id: 'sl-haz-f', type: 'fill', source: 'sl-haz', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': tint, 'fill-opacity': ['case', ['==', ['get', 'k'], 'f'], 0.12, 0.3] } });
-    map.addLayer({ id: 'sl-haz-l', type: 'line', source: 'sl-haz', paint: { 'line-color': tint, 'line-width': ['case', ['boolean', ['get', 'on'], false], 3, 1.6], 'line-opacity': 0.95 } });
+    map.addLayer({ id: 'sl-haz-l', type: 'line', source: 'sl-haz', filter: ['!=', ['get', 'nl'], 1], paint: { 'line-color': tint, 'line-width': ['case', ['boolean', ['get', 'on'], false], 3, 1.6], 'line-opacity': 0.95 } });
     map.addLayer({ id: 'sl-acc', type: 'fill', source: 'sl-acc', paint: { 'fill-color': '#3987e5', 'fill-opacity': 0.16 } });
     map.addLayer({ id: 'sl-green-f', type: 'fill', source: 'sl-green', paint: { 'fill-color': '#7dffb5', 'fill-opacity': ['case', ['boolean', ['get', 'edit'], false], 0.28, 0.1] } });
     map.addLayer({ id: 'sl-green-l', type: 'line', source: 'sl-green', paint: { 'line-color': '#ffffff', 'line-width': ['case', ['boolean', ['get', 'edit'], false], 2.5, 1.6], 'line-opacity': 0.95 } });
@@ -485,7 +495,7 @@ const SLMap = (() => {
   }
   /** The hole's outlines: water, out of bounds, trees, sand, fairway. on: the one being drawn, which may not be closed yet. */
   function drawHaz(hz, on) {
-    setData('sl-haz', (hz || []).map((h, i) => { const p = (h && h.p || []).filter(ok), q = { k: h && h.k, on: i === on }; return p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));
+    setData('sl-haz', (hz || []).flatMap((h, i) => { const p = (h && h.p || []).filter(ok), ln = (h && h.ln || []).filter(ok), q = { k: h && h.k, on: i === on }; return ln.length > 1 ? [poly(p, Object.assign({ nl: 1 }, q)), line(ln, Object.assign(q, { on: true }))] : p.length >= 3 ? poly(p, q) : p.length === 2 ? line(p, q) : null; }).filter(Boolean));          // a boundary line is drawn as the line itself, with the ground beyond it shaded
   }
   // In a round the T, the flag and the ball stay put until they are tapped. Moving one changes the numbers, and a thumb that starts a scroll on it must not do that.
   let up = '';
@@ -522,12 +532,12 @@ const SLMap = (() => {
     place(aim, !ed && m.aim ? m.aim.pt : null);
     if (!aim._w) { aim._w = 1; aim.on('drag', () => model && model.aim && drawAim(Object.assign({}, model.aim, { pt: at(aim) }))); aim.on('dragend', () => H.aimMove && H.aimMove(at(aim))); }
     drawAim(ed ? null : m.aim);
-    const one = ed && m.hz != null && m.haz && m.haz[m.hz], vs = !ed ? [] : m.hz === undefined ? m.green || [] : one ? one.p : [];          // the dots to drag: the green's, or those of the outline picked
+    const one = ed && m.hz != null && m.haz && m.haz[m.hz], vs = !ed ? [] : m.hz === undefined ? m.green || [] : one ? one.ln || one.p : [];          // the dots to drag: the green's, or those of the outline picked
     const V = many('vert', vs.length, i => {
       const k = new maplibregl.Marker({ element: el('mk-v', '<i></i>'), draggable: true }); k._on = false;
       k.on('drag', () => {
         if (!model) return;
-        if (model.hz !== undefined) { const hz = (model.haz || []).map((h, j) => j === model.hz ? { k: h.k, p: h.p.map((q, n) => n === i ? at(k) : q) } : h); drawHaz(hz, model.hz); return; }
+        if (model.hz !== undefined) { const moved = l => l.map((q, n) => n === i ? at(k) : q), hz = (model.haz || []).map((h, j) => j !== model.hz ? h : h.ln ? { k: h.k, ln: moved(h.ln), p: band(moved(h.ln), model.tee, model.green, h.fl) } : { k: h.k, p: moved(h.p) }); drawHaz(hz, model.hz); return; }
         if (!model.green) return; const g = model.green.slice(); g[i] = at(k); setData('sl-green', g.length >= 3 ? [poly(g, { edit: true })] : []);
       });
       k.on('dragend', () => H.vertMove && H.vertMove(i, at(k)));
@@ -664,7 +674,7 @@ const SLMap = (() => {
   /** The page no longer shows a map: stop the GPS so it does not drain the battery. */
   function hide() { model = null; if (early) { early.abort(); earlyFor = ''; } if (host && host.parentNode) { host.parentNode.removeChild(host); [msgEl, attrEl].forEach(x => x.parentNode && x.parentNode.removeChild(x)); } gpsPause(); }
 
-  return { YD, RING, HAZ, okHaz, bestLine, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, span, ellipse, circle, bestAim, toXY, toLL,
+  return { YD, RING, HAZ, okHaz, band, bestLine, r6, ok, okPoly, dist, bearing, dest, centroid, inPoly, ringSort, fcb, span, ellipse, circle, bestAim, toXY, toLL,
     gps, fresh, finding, locate, better, gpsSet, gpsMode, onGps: f => { subs.add(f); return () => subs.delete(f); }, show, hide, view, photo, hasKey: () => !!String(CFG().esriKey || '').trim(), lib,
     mapCenter: () => lastCenter, redraw: sync, _map: () => map, _ready: () => ready, _photoDone: () => ready && !job && photo.state !== 'none', _tiles: TILES };
 })();

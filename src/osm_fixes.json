@@ -1,0 +1,20 @@
+{
+ "about": "What the satellite photo shows differently from OpenStreetMap, checked hole by hole in December 2026. add_osm.py applies it, so that a later update from OpenStreetMap does not bring a mistake back. Distances are yards, east and north.",
+ "gone": {
+  "way/463307275": "SDCC Caobas 6: mown grass in front of the green, no pond",
+  "way/1111659917": "Newton Commonwealth 1: a grassed-over bunker",
+  "way/1264388315": "Sandy Burr 8: turf and the shadow of a tree, no bunker"
+ },
+ "move": {
+  "way/1099405057": [8, -5, "SDCC Pinos 5, 8 and 9: the big pond is drawn 9 yards off"]
+ },
+ "not_on": {
+  "relation/17333957": ["tg-red-tail-golf-club 14"]
+ },
+ "add": {
+  "sdcc-pinos": { "5": [{ "k": "w", "at": [18.432575, -69.99104], "r": 10, "why": "the small round pond with a fountain" }] }
+ },
+ "green": {
+  "tg-red-tail-golf-club 18": [[42.534013, -71.602344], [42.53403, -71.602519], [42.534135, -71.602516], [42.534192, -71.602575], [42.534197, -71.602661], [42.53416, -71.602739], [42.5341, -71.602777], [42.53404, -71.602754], [42.533995, -71.602689], [42.533972, -71.602608], [42.533931, -71.602571], [42.533866, -71.602456], [42.533807, -71.602416], [42.533781, -71.602351], [42.533786, -71.602285], [42.53381, -71.602238], [42.533887, -71.602216], [42.53396, -71.602235]]
+ }
+}

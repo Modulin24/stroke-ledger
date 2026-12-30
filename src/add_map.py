@@ -21,7 +21,8 @@ for c in src['courses']:
         ring = [[round(p[0], 6), round(p[1], 6)] for p in (h.get('g') or []) if ok(p)]
         if len(ring) < 3: continue
         holes[i] = {'t': [round(v, 6) for v in h['t']] if ok(h.get('t')) else None, 'g': ring}; n += 1
-        haz = [{'k': z['k'], 'p': [[round(p[0], 6), round(p[1], 6)] for p in z.get('p', []) if ok(p)]} for z in (h.get('h') or []) if z.get('k') in list('wotsf')]
+        haz = [{'k': z['k'], 'p': [[round(p[0], 6), round(p[1], 6)] for p in z.get('p', []) if ok(p)]} | ({'ln': [[round(p[0], 6), round(p[1], 6)] for p in z['ln'] if ok(p)]} if z.get('ln') else {}) | ({'fl': 1} if z.get('fl') else {})
+               for z in (h.get('h') or []) if z.get('k') in list('wotsf')]          # ln: a boundary line, with the ground beyond it in p; fl: on its other side
         haz = [z for z in haz if len(z['p']) >= 3]          # outlines of water, out of bounds, trees, sand and fairway
         if haz: holes[i]['h'] = haz
     g['holes'] = holes

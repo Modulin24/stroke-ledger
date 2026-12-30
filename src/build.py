@@ -3,7 +3,7 @@
 
     python3 src/build.py
 
-Reads src/head.html, src/engine.js, src/map.js, src/ui.js, src/seed.json and src/geo.json.
+Reads src/head.html, src/engine.js, src/map.js, src/ui.js, src/seed.json, src/geo.json and src/ready.json.
 Writes index.html, geo.js, sw.js, manifest.webmanifest and icons/.
 config.js holds the site owner's map key: it is created once if missing and never overwritten.
 """
@@ -31,8 +31,10 @@ for px in (64, 180, 192, 512):
 
 # ---------- course pins that ship with the app ----------
 geo = json.loads(read(S('geo.json')))
-write(R('geo.js'), '/* Tee and green pins for the courses that come with the app. Built from src/geo.json. */\nwindow.SL_GEO = '
-      + json.dumps(geo, separators=(',', ':')) + ';\n')
+geo['ready'] = [{k: c[k] for k in ('id', 'name', 'place', 'defaultTee', 'tees', 'holes')} for c in json.loads(read(S('ready.json')))['courses']]          # courses that can be added with one tap
+for c in geo['ready']: assert c['id'] in geo['courses'] and all(len(t['yards']) == len(c['holes']) for t in c['tees']), c['id']
+write(R('geo.js'), '/* Tee and green pins for the courses that come with the app, and the courses that can be added. Built from src/geo.json and src/ready.json.\n   Water, bunkers and fairways, and the maps of the courses in "ready", are from OpenStreetMap: (c) OpenStreetMap contributors, Open Database License. */\nwindow.SL_GEO = '
+      + json.dumps(geo, separators=(',', ':'), ensure_ascii=False) + ';\n')
 
 # ---------- the map key file: made once, then left alone ----------
 if not os.path.exists(R('config.js')):

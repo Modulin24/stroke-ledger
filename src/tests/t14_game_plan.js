@@ -5,7 +5,7 @@ const G = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'geo.json'), 'utf8')
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 let fails = 0;
 (async () => {
-  let t = await start({ pins: true, post: true, geo: null }), p = t.page;
+  let t = await start({ pins: true, bare: true, post: true, geo: null }), p = t.page;
   const course = async () => (await t.data()).courses.list.find(c => c.id === 'sdcc-caobas');
   const txt = async sel => (await p.locator(sel).first().innerText()).replace(/\s+/g, ' ').trim();
   const feats = id => p.evaluate(id => SLMap._map().getSource(id).serialize().data.features.map(f => [f.properties.k, f.geometry.type, f.geometry.coordinates[0].length]), id);
@@ -160,7 +160,7 @@ let fails = 0;
   await t.end(); fails += t.fails;
 
   // ---------- 9. outlines that ship with the app reach a hole nobody has touched
-  t = await start({ pins: true, geo: null }); p = t.page;
+  t = await start({ pins: true, bare: true, geo: null }); p = t.page;
   const g2 = JSON.parse(JSON.stringify(G)); g2.courses['sdcc-caobas'].holes[2].h = [{ k: 'w', p: [[18.4370, -69.9910], [18.4372, -69.9910], [18.4372, -69.9907]] }];
   t.state.files = { 'geo.js': 'window.SL_GEO = ' + JSON.stringify(g2) + ';' };
   await t.open();

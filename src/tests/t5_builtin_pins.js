@@ -9,13 +9,13 @@ const mapped = Object.entries(geo.courses).filter(([, c]) => (c.holes || []).som
   const t = await start({ pins: true }), p = t.page;
   await t.open('courses');
   let d = await t.data();
-  for (const [id, g] of mapped) {
+  for (const [id, g] of mapped.filter(([id]) => seed.courses.list.some(c => c.id === id))) {          // the ones that are ready to add have their own test, t29
     const c = d.courses.list.find(x => x.id === id), n = c.holes.filter(x => x.geo && x.geo.g && x.geo.g.length >= 3 && x.geo.t).length, want = g.holes.filter(Boolean).length;
     t.ok(n === want && c.holes.every(x => !x.geo || !x.geo.u), `${c.name}: ${want} holes arrive mapped on a fresh phone`, n);
   }
   t.ok((await t.text('.maprow')).includes('9 of 9 holes on the map') && (await t.text('.maprow')).includes('Edit the map'), 'Courses shows the first course fully mapped', await t.text('.maprow'));
   // every built-in hole: the play screen gives distances that agree with the card
-  for (const [id, g] of mapped) {
+  for (const [id, g] of mapped.filter(([id]) => seed.courses.list.some(c => c.id === id))) {
     const card = seed.courses.list.find(x => x.id === id), tee = card.tees.find(x => x.name === card.defaultTee) || card.tees[0];
     await p.click('#tabs button[data-view=rounds]');
     if (await p.locator('button[data-act=closeRound]').count()) await p.click('button[data-act=closeRound]');
@@ -60,7 +60,7 @@ const mapped = Object.entries(geo.courses).filter(([, c]) => (c.holes || []).som
     await p.waitForFunction(() => /Restored/.test((document.querySelector('#backupMsg') || {}).textContent || ''));
     d = await t.data();
     const n = id => d.courses.list.find(x => x.id === id).holes.filter(x => x.geo && x.geo.g && x.geo.g.length >= 3).length;
-    t.ok(mapped.every(([id, g]) => n(id) === g.holes.filter(Boolean).length), 'after loading the backup file, the restored courses have their pins', mapped.map(([id]) => [id, n(id)]));
+    const his = mapped.filter(([id]) => d.courses.list.some(x => x.id === id)); t.ok(his.length >= 3 && his.every(([id, g]) => n(id) === g.holes.filter(Boolean).length), 'after loading the backup file, the restored courses have their pins', his.map(([id]) => [id, n(id)]));
     t.ok(Object.keys(d.rounds).length >= 28 && d.courses.list.filter(c => !c.holes.some(x => x.geo)).length >= 1, 'rounds restored; courses without built-in pins are left unmapped');
     await p.click('#tabs button[data-view=rounds]');
     await p.selectOption('#nr-c1', 'sdcc-pinos'); await p.click('form[data-sub=newRound] button[type=submit]'); await t.mapReady();

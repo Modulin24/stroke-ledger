@@ -99,7 +99,8 @@ const SGE = (() => {
   /** A hole known from one entry (score, putts, tee result, penalty codes), typed in the app or copied from a scorecard: total strokes gained, and no
       numbers per shot. With the first putt's length (fp, in feet) the total splits in two: getting on the green, and putting. */
   function analyzeCard(h, base) {
-    const c = h.card, score = +c.s || 0, pen = String(c.pen || ''), t = +c.t || 0, putts = (c.p == null || c.p === '') ? null : +c.p, fp = +c.fp || 0;
+    const c = h.card, score = +c.s || 0, pen = String(c.pen || ''), t = +c.t || 0, typed = (c.p == null || c.p === '') ? null : +c.p, fp = +c.fp || 0;
+    const putts = score > 0 && typed > 0 && score - typed - (pen.match(/[OWDP]/g) || []).length < 1 ? null : typed;          // more putts than the score has room for: the score counts, the putts do not
     const yards = +h.ty || h.yards, sgTot = score && yards > 0 ? expected('tee', yards, base) - score : null;          // ty: what a par 3 plays today, its tee having moved
     const res = { card:true, shots:[], left:[], sg:{ ott:0, app:0, arg:0, putt:0, tot: sgTot || 0 }, sgTot, done: score > 0, score: score || null, putts,
       pens: (pen.match(/[OWDP]/g) || []).length };
@@ -297,7 +298,7 @@ const SGE = (() => {
   /** What a shot costs on average when out of bounds means the same shot again. Never less than 1 in 100 stays in play, or the sum has no end. */
   const again = (cost, pOb) => cost / Math.max(0.01, 1 - pOb);
   function teePlan(p, base) {
-    const rem = Math.max(20, p.len - p.total), half = p.fw / 2, sg = Math.max(1, p.sigma), side = p.side || 0;
+    const left = Math.abs(p.len - p.total), rem = Math.max(20, left), half = p.fw / 2, sg = Math.max(1, p.sigma), side = p.side || 0;
     const E = { fwy: expected('fwy', rem, base), rgh: expected('rgh', rem, base), rec: expected('rec', rem, base),
       snd: expected('snd', rem, base), pen: 1 + expected('rgh', rem + 15, base) };
     const zones = [
@@ -319,7 +320,8 @@ const SGE = (() => {
       curve.push(pt);
       if (!best || v < best.v - 1e-9) best = pt;
     }
-    return { curve, best, center: curve.find(c => c.a === 0), rem, lim };
+    const center = curve.find(c => c.a === 0); if (center.v <= best.v + 0.005) best = center;          // no real gain from aiming away
+    return { curve, best, center, rem, left, lim };
   }
 
   /** Approach: 2-D green model. x across the green from its left edge, y from the front edge, yards. side: how far right of the aim the shots sit. */
@@ -352,7 +354,8 @@ const SGE = (() => {
       const r = evalAim(ax, ay);
       if (!best || r.v < best.v - 1e-9) best = r;
     }
-    return { best, pin: evalAim(p.px, p.py) };
+    const pin = evalAim(p.px, p.py); if (pin.v <= best.v + 0.005) best = pin;
+    return { best, pin };
   }
 
   /** Putt length (feet) that makes a shot from (lie, d) break even, or 'green' if any spot on the green gains. */

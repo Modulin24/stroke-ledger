@@ -1,0 +1,24 @@
+{
+ "courses": [
+  {
+   "id": "tg-fresh-pond-golf-course", "name": "Fresh Pond Golf Course", "place": "Cambridge, Massachusetts", "loc": [42.3885, -71.1505], "osm": "way/27394774",
+   "defaultTee": "White", "tees": [{ "name": "White", "yards": [356, 269, 155, 370, 480, 172, 331, 132, 467] }],
+   "holes": [{ "par": 4, "hcp": 6 }, { "par": 4, "hcp": 12 }, { "par": 3, "hcp": 16 }, { "par": 4, "hcp": 2 }, { "par": 5, "hcp": 4 }, { "par": 3, "hcp": 14 }, { "par": 4, "hcp": 10 }, { "par": 3, "hcp": 18 }, { "par": 5, "hcp": 8 }]
+  },
+  {
+   "id": "tg-newton-commonwealth-golf-course", "name": "Newton Commonwealth Golf Course", "place": "Newton, Massachusetts", "loc": [42.3345, -71.18], "osm": "way/29871101",
+   "defaultTee": "White", "tees": [{ "name": "White", "yards": [252, 476, 179, 110, 435, 255, 162, 473, 180, 259, 295, 148, 263, 231, 422, 130, 367, 355] }],
+   "holes": [{ "par": 4, "hcp": 15 }, { "par": 5, "hcp": 1 }, { "par": 3, "hcp": 5 }, { "par": 3, "hcp": 17 }, { "par": 5, "hcp": 3 }, { "par": 4, "hcp": 9 }, { "par": 3, "hcp": 11 }, { "par": 5, "hcp": 7 }, { "par": 3, "hcp": 13 }, { "par": 4, "hcp": 14 }, { "par": 4, "hcp": 6 }, { "par": 3, "hcp": 12 }, { "par": 4, "hcp": 16 }, { "par": 4, "hcp": 10 }, { "par": 5, "hcp": 8 }, { "par": 3, "hcp": 18 }, { "par": 4, "hcp": 2 }, { "par": 4, "hcp": 4 }]
+  },
+  {
+   "id": "tg-sandy-burr-country-club", "name": "Sandy Burr Country Club", "place": "Wayland, Massachusetts", "loc": [42.357, -71.364], "osm": "relation/13389341",
+   "defaultTee": "White", "tees": [{ "name": "White", "yards": [441, 465, 125, 401, 193, 386, 317, 351, 265, 170, 424, 362, 157, 336, 346, 335, 497, 355] }],
+   "holes": [{ "par": 5, "hcp": 17 }, { "par": 5, "hcp": 13 }, { "par": 3, "hcp": 15 }, { "par": 4, "hcp": 3 }, { "par": 3, "hcp": 7 }, { "par": 4, "hcp": 1 }, { "par": 4, "hcp": 9 }, { "par": 4, "hcp": 5 }, { "par": 4, "hcp": 11 }, { "par": 3, "hcp": 10 }, { "par": 4, "hcp": 2 }, { "par": 4, "hcp": 12 }, { "par": 3, "hcp": 8 }, { "par": 4, "hcp": 16 }, { "par": 4, "hcp": 14 }, { "par": 4, "hcp": 4 }, { "par": 5, "hcp": 18 }, { "par": 4, "hcp": 6 }]
+  },
+  {
+   "id": "tg-red-tail-golf-club", "name": "Red Tail Golf Club", "place": "Devens, Massachusetts", "loc": [42.548, -71.615], "osm": "relation/9402564",
+   "defaultTee": "Gold", "tees": [{ "name": "Gold", "yards": [345, 510, 174, 512, 161, 324, 390, 306, 363, 504, 148, 336, 336, 374, 181, 357, 367, 515] }],
+   "holes": [{ "par": 4, "hcp": 7 }, { "par": 5, "hcp": 3 }, { "par": 3, "hcp": 17 }, { "par": 5, "hcp": 9 }, { "par": 3, "hcp": 15 }, { "par": 4, "hcp": 13 }, { "par": 4, "hcp": 1 }, { "par": 4, "hcp": 11 }, { "par": 4, "hcp": 5 }, { "par": 5, "hcp": 2 }, { "par": 3, "hcp": 18 }, { "par": 4, "hcp": 12 }, { "par": 4, "hcp": 10 }, { "par": 4, "hcp": 6 }, { "par": 3, "hcp": 16 }, { "par": 4, "hcp": 8 }, { "par": 4, "hcp": 14 }, { "par": 5, "hcp": 4 }]
+  }
+ ]
+}
